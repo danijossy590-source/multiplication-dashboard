@@ -27,6 +27,21 @@ urlpatterns = [
         name='pod_book_review_comment',
     ),
     path('<int:pod_id>/delete/', views.pod_delete_view, name='pod_delete'),
+    path(
+        '<int:pod_id>/private-chat/<int:member_id>/',
+        views.pod_private_chat_view,
+        name='pod_private_chat',
+    ),
+    path(
+        '<int:pod_id>/community/',
+        views.pod_community_view,
+        name='pod_community',
+    ),
+    path(
+        '<int:pod_id>/meetings/<int:meeting_id>/',
+        views.pod_meeting_detail_view,
+        name='pod_meeting_detail',
+    ),
     path('<int:pod_id>/', views.pod_detail_view, name='pod_detail'),
     path('launch-apprentice/', views.launch_apprentice_pod_view, name='launch_apprentice'),
 ]

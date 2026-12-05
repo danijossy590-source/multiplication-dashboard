@@ -7,14 +7,26 @@ class CustomUserCreationForm(UserCreationForm):
         required=True,
         help_text='Used for password recovery.',
     )
+    role = forms.ChoiceField(
+        choices=[
+            ('mentee', 'Mentee'),
+            ('mentor', 'Mentor'),
+        ],
+        initial='mentee',
+        required=False,
+        help_text='Mentors can create and lead their own Pods.',
+    )
 
     class Meta:
         model = CustomUser
-        fields = ('username', 'email', 'phone_number', 'bio')
+        fields = ('username', 'email', 'role', 'phone_number', 'bio')
+
+    def clean_role(self):
+        return self.cleaned_data.get('role') or 'mentee'
 
     def save(self, commit=True):
         user = super().save(commit=False)
-        user.role = 'mentee'
+        user.role = self.cleaned_data['role']
         if commit:
             user.save()
             self.save_m2m()

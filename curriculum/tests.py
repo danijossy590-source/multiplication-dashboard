@@ -9,12 +9,17 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from accounts.models import CustomUser
+from accounts.models import CustomUser, Notification
 from .ai import LessonAIError, generate_course_plan, generate_lesson_suggestions
 from .models import (
     Course,
     CourseCertificate,
     Lesson,
+    LessonExercise,
+    LessonExerciseAttempt,
+    LessonExerciseChoice,
+    LessonExerciseQuestion,
+    LessonComment,
     LessonProgress,
     Module,
     ModuleQuiz,
@@ -88,6 +93,77 @@ class CurriculumVisibilityTests(TestCase):
         self.assertContains(library_response, 'Pod Reading Course')
         self.assertEqual(course_response.status_code, 200)
         self.assertContains(course_response, lesson.title)
+
+    def test_pod_members_can_discuss_lessons_but_outsiders_cannot_view_them(self):
+        lesson = Lesson.objects.create(
+            title='A Pod discussion lesson',
+            content='Lesson content for Pod members.',
+            pod=self.pod,
+            created_by=self.leader,
+        )
+        self.client.force_login(self.member)
+
+        comment_response = self.client.post(
+            reverse('lesson_detail', args=[lesson.pk]),
+            {
+                'add_lesson_comment': '1',
+                'body': 'This passage encouraged me.',
+            },
+            secure=True,
+        )
+
+        self.assertEqual(comment_response.status_code, 302)
+        self.assertEqual(LessonComment.objects.get().author, self.member)
+        self.assertEqual(LessonComment.objects.get().lesson, lesson)
+
+        outsider = CustomUser.objects.create_user(
+            username='lesson-outsider',
+            password='test-password',
+        )
+        self.client.force_login(outsider)
+        denied_response = self.client.get(
+            reverse('lesson_detail', args=[lesson.pk]),
+            secure=True,
+        )
+        self.assertEqual(denied_response.status_code, 403)
+
+    def test_new_pod_lesson_notifies_only_members_who_opt_in(self):
+        opted_out_member = CustomUser.objects.create_user(
+            username='lesson-notifications-off',
+            password='test-password',
+        )
+        PodMember.objects.create(
+            pod=self.pod,
+            user=opted_out_member,
+            role='MEMBER',
+            lesson_notifications_enabled=False,
+        )
+        self.client.force_login(self.leader)
+
+        response = self.client.post(
+            reverse('lesson_create'),
+            {
+                'title': 'New lesson for this Pod',
+                'description': 'A new teaching.',
+                'content': 'Lesson content.',
+                'discussion_questions': '',
+                'module': '',
+                'pod': str(self.pod.pk),
+                'order': '0',
+                'is_master_template': '',
+                'audio_file': '',
+                'pdf_resource': '',
+                'exercise_resource': '',
+            },
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        lesson = Lesson.objects.get(title='New lesson for this Pod')
+        notification = Notification.objects.get(user=self.member)
+        self.assertEqual(notification.title, f'New lesson in {self.pod.name}')
+        self.assertEqual(notification.related_url, reverse('lesson_detail', args=[lesson.pk]))
+        self.assertFalse(Notification.objects.filter(user=opted_out_member).exists())
 
     def test_master_template_inside_private_course_is_available_as_standalone_lesson(self):
         private_course = Course.objects.create(
@@ -584,6 +660,155 @@ class LessonManagementTests(TestCase):
         )
         self.assertFalse(audio_path.exists())
         self.assertFalse(pdf_path.exists())
+
+    def test_creator_can_upload_an_exercise_worksheet(self):
+        media_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(media_directory.cleanup)
+        settings_override = override_settings(MEDIA_ROOT=media_directory.name)
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+        self.client.force_login(self.creator)
+
+        response = self.client.post(
+            reverse('lesson_edit', args=[self.lesson.pk]),
+            {
+                'title': self.lesson.title,
+                'description': self.lesson.description,
+                'content': self.lesson.content,
+                'discussion_questions': '',
+                'is_master_template': 'on',
+                'module': '',
+                'order': '0',
+                'exercise_resource': SimpleUploadedFile(
+                    'exercise.pdf',
+                    b'%PDF-exercise',
+                    content_type='application/pdf',
+                ),
+            },
+            secure=True,
+        )
+
+        self.assertRedirects(
+            response,
+            reverse('lesson_detail', args=[self.lesson.pk]),
+            fetch_redirect_response=False,
+        )
+        self.lesson.refresh_from_db()
+        self.assertTrue(self.lesson.exercise_resource.name.startswith('lessons/exercises/'))
+
+        self.client.force_login(self.creator)
+        download_response = self.client.get(
+            reverse('lesson_exercise_file', args=[self.lesson.pk]),
+            secure=True,
+        )
+        self.assertEqual(download_response.status_code, 200)
+        download_response.close()
+
+        self.lesson.is_master_template = False
+        self.lesson.save(update_fields=['is_master_template'])
+        self.client.force_login(self.other_user)
+        worksheet_response = self.client.get(
+            reverse('lesson_exercise_file', args=[self.lesson.pk]),
+            secure=True,
+        )
+        self.assertEqual(worksheet_response.status_code, 403)
+
+    def test_lesson_exercise_can_be_configured_and_scored(self):
+        self.client.force_login(self.creator)
+        settings_response = self.client.post(
+            reverse('lesson_exercise_manage', args=[self.lesson.pk]),
+            {
+                'title': 'Foundations practice',
+                'passing_score': '70',
+                'save_settings': '1',
+            },
+            secure=True,
+        )
+        exercise = LessonExercise.objects.get(lesson=self.lesson)
+        question_response = self.client.post(
+            reverse('lesson_exercise_manage', args=[self.lesson.pk]),
+            {
+                'question-prompt': 'Which answer matches the lesson?',
+                'question-choice_1': 'Correct',
+                'question-choice_2': 'Incorrect one',
+                'question-choice_3': 'Incorrect two',
+                'question-choice_4': 'Incorrect three',
+                'question-correct_choice': '1',
+                'add_question': '1',
+            },
+            secure=True,
+        )
+
+        self.assertRedirects(
+            settings_response,
+            reverse('lesson_exercise_manage', args=[self.lesson.pk]),
+            fetch_redirect_response=False,
+        )
+        self.assertEqual(exercise.title, 'Foundations practice')
+        self.assertEqual(question_response.status_code, 302)
+        self.assertEqual(exercise.questions.count(), 1)
+
+        question = exercise.questions.get()
+        correct_choice = question.choices.get(is_correct=True)
+        self.client.force_login(self.other_user)
+        incomplete_response = self.client.post(
+            reverse('lesson_exercise', args=[self.lesson.pk]),
+            {},
+            secure=True,
+        )
+        self.assertEqual(incomplete_response.status_code, 200)
+        self.assertEqual(exercise.attempts.count(), 0)
+
+        attempt_response = self.client.post(
+            reverse('lesson_exercise', args=[self.lesson.pk]),
+            {f'question_{question.pk}': str(correct_choice.pk)},
+            secure=True,
+        )
+        self.assertRedirects(
+            attempt_response,
+            reverse('lesson_exercise', args=[self.lesson.pk]),
+            fetch_redirect_response=False,
+        )
+        attempt = LessonExerciseAttempt.objects.get(exercise=exercise, user=self.other_user)
+        self.assertEqual(attempt.score, 100)
+        self.assertTrue(attempt.passed)
+
+    def test_unrelated_user_cannot_manage_exercise(self):
+        self.client.force_login(self.other_user)
+
+        response = self.client.get(
+            reverse('lesson_exercise_manage', args=[self.lesson.pk]),
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_cloning_a_lesson_copies_its_interactive_exercise(self):
+        exercise = LessonExercise.objects.create(
+            lesson=self.lesson,
+            title='Foundations practice',
+            passing_score=80,
+        )
+        question = LessonExerciseQuestion.objects.create(
+            exercise=exercise,
+            prompt='What did the lesson teach?',
+            order=0,
+        )
+        LessonExerciseChoice.objects.create(
+            question=question,
+            text='The lesson topic',
+            is_correct=True,
+            order=0,
+        )
+        pod = Pod.objects.create(name='Exercise clone Pod', leader=self.creator)
+
+        cloned_lesson = self.lesson.clone_for_pod(pod, self.creator)
+
+        cloned_exercise = cloned_lesson.exercise
+        self.assertEqual(cloned_exercise.title, exercise.title)
+        self.assertEqual(cloned_exercise.passing_score, 80)
+        self.assertEqual(cloned_exercise.questions.get().prompt, question.prompt)
+        self.assertTrue(cloned_exercise.questions.get().choices.get().is_correct)
 
 
 class LessonStructureTests(TestCase):

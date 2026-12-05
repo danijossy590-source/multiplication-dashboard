@@ -6,7 +6,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Q
-from django.http import HttpResponseForbidden, JsonResponse
+from django.http import FileResponse, Http404, HttpResponseForbidden, JsonResponse
 from django.urls import reverse
 from django.views.decorators.http import require_POST
 from django.shortcuts import render, redirect, get_object_or_404
@@ -19,6 +19,11 @@ from .models import (
     Course,
     CourseCertificate,
     Lesson,
+    LessonComment,
+    LessonExercise,
+    LessonExerciseAttempt,
+    LessonExerciseChoice,
+    LessonExerciseQuestion,
     LessonProgress,
     Module,
     ModuleQuiz,
@@ -30,13 +35,16 @@ from .forms import (
     CourseForm,
     CourseGenerationForm,
     LessonForm,
+    LessonCommentForm,
+    LessonExerciseSettingsForm,
     ModuleForm,
     QuizQuestionForm,
     QuizSettingsForm,
     TeachThisForm,
 )
 from .structure import structure_lesson
-from pods.models import ApprenticeOversight, Pod, PodMentor
+from pods.models import ApprenticeOversight, Pod, PodMember, PodMentor
+from accounts.utils import notify_user
 
 @login_required
 def lesson_list_view(request):
@@ -146,10 +154,22 @@ def _can_manage_lesson(user, lesson):
     )
 
 
+def _set_lesson_location(lesson, form):
+    lesson.module = form.cleaned_data.get('module')
+    lesson.order = form.cleaned_data.get('order') or 0
+    if lesson.module:
+        lesson.pod = lesson.module.course.pod
+        lesson.is_master_template = lesson.module.course.pod_id is None
+    else:
+        lesson.pod = form.cleaned_data.get('pod')
+        if lesson.pod:
+            lesson.is_master_template = False
+
+
 def _lesson_files(lesson):
     return [
         (field.storage, field.name)
-        for field in (lesson.audio_file, lesson.pdf_resource)
+        for field in (lesson.audio_file, lesson.pdf_resource, lesson.exercise_resource)
         if field
     ]
 
@@ -157,7 +177,7 @@ def _lesson_files(lesson):
 def _delete_unreferenced_lesson_files(files):
     for storage, name in files:
         still_referenced = Lesson.objects.filter(
-            Q(audio_file=name) | Q(pdf_resource=name)
+            Q(audio_file=name) | Q(pdf_resource=name) | Q(exercise_resource=name)
         ).exists()
         if not still_referenced:
             storage.delete(name)
@@ -172,6 +192,25 @@ def _can_view_course(user, course):
             or course.pod.memberships.filter(user=user).exists()
         )
     return course.is_published
+
+
+def _can_view_lesson(user, lesson):
+    if user.is_staff or user.is_superuser or lesson.is_master_template:
+        return True
+    course = lesson.module.course if lesson.module_id else None
+    if course:
+        return _can_view_course(user, course)
+    if lesson.pod_id:
+        return (
+            lesson.pod.leader_id == user.pk
+            or PodMember.objects.filter(pod=lesson.pod, user=user).exists()
+            or PodMentor.objects.filter(pod=lesson.pod, mentor=user).exists()
+            or ApprenticeOversight.objects.filter(
+                apprentice_pod=lesson.pod,
+                mentor=user,
+            ).exists()
+        )
+    return lesson.created_by_id == user.pk
 
 
 def _course_is_complete(user, course):
@@ -404,11 +443,47 @@ def lesson_detail_view(request, lesson_id):
         id=lesson_id,
     )
     course = lesson.module.course if lesson.module_id else None
-    if course and not _can_view_course(request.user, course):
-        if lesson.is_master_template:
-            course = None
-        else:
-            return HttpResponseForbidden('You do not have access to this lesson.')
+    if not _can_view_lesson(request.user, lesson):
+        return HttpResponseForbidden('You do not have access to this lesson.')
+    if course and lesson.is_master_template and not _can_view_course(request.user, course):
+        course = None
+
+    comment_form = LessonCommentForm(
+        request.POST if 'add_lesson_comment' in request.POST else None,
+    )
+    if request.method == 'POST' and 'add_lesson_comment' in request.POST:
+        if comment_form.is_valid():
+            LessonComment.objects.create(
+                lesson=lesson,
+                author=request.user,
+                body=comment_form.cleaned_data['body'],
+            )
+            lesson_pod = lesson.pod or (course.pod if course else None)
+            if lesson_pod:
+                for member in lesson_pod.memberships.select_related('user').filter(
+                    user__is_active=True,
+                    discussion_notifications_enabled=True,
+                ).exclude(user=request.user):
+                    notify_user(
+                        member.user,
+                        f'New comment on {lesson.title}',
+                        f'{request.user.get_username()} commented on a lesson in {lesson_pod.name}.',
+                        reverse('lesson_detail', args=[lesson.pk]),
+                    )
+            elif lesson.created_by_id and lesson.created_by_id != request.user.pk:
+                notify_user(
+                    lesson.created_by,
+                    f'New comment on {lesson.title}',
+                    f'{request.user.get_username()} commented on your lesson.',
+                    reverse('lesson_detail', args=[lesson.pk]),
+                )
+            messages.success(request, 'Your lesson comment was posted.')
+            return redirect('lesson_detail', lesson_id=lesson.pk)
+    exercise = LessonExercise.objects.filter(lesson=lesson).first()
+    latest_exercise_attempt = (
+        exercise.attempts.filter(user=request.user).first()
+        if exercise else None
+    )
     
     # Check if the current user is a leader of at least one pod
     user_is_a_leader = request.user.leading_pods.exists()
@@ -451,6 +526,10 @@ def lesson_detail_view(request, lesson_id):
         'completed_ids': completed_ids,
         'can_manage_lesson': _can_manage_lesson(request.user, lesson),
         'can_manage_course': _can_manage_course(request.user, course) if course else False,
+        'comments': lesson.comments.select_related('author').all(),
+        'comment_form': comment_form,
+        'exercise': exercise,
+        'latest_exercise_attempt': latest_exercise_attempt,
     }
     return render(request, 'curriculum/lesson_detail.html', context)
 
@@ -478,25 +557,19 @@ def lesson_create_view(request):
                     lesson = form.save(commit=False)
                     lesson.content = extracted_text
                     lesson.created_by = request.user
-                    lesson.module = form.cleaned_data.get('module')
-                    lesson.order = form.cleaned_data.get('order') or 0
-                    if lesson.module:
-                        lesson.pod = lesson.module.course.pod
-                        lesson.is_master_template = lesson.module.course.pod_id is None
+                    _set_lesson_location(lesson, form)
                     filename = f'{slugify(lesson.title) or "lesson"}-{uuid.uuid4().hex}.pdf'
                     lesson.pdf_resource.save(filename, ContentFile(pdf_content), save=False)
                     lesson.save()
+                    _notify_pod_members_of_new_lesson(lesson, request.user)
                     messages.success(request, f"Lesson '{lesson.title}' uploaded and converted to PDF.")
                     return redirect('lesson_list')
             else:
                 lesson = form.save(commit=False)
                 lesson.created_by = request.user
-                lesson.module = form.cleaned_data.get('module')
-                lesson.order = form.cleaned_data.get('order') or 0
-                if lesson.module:
-                    lesson.pod = lesson.module.course.pod
-                    lesson.is_master_template = lesson.module.course.pod_id is None
+                _set_lesson_location(lesson, form)
                 lesson.save()
+                _notify_pod_members_of_new_lesson(lesson, request.user)
                 messages.success(request, f"Lesson '{lesson.title}' uploaded successfully!")
                 return redirect('lesson_list')
     else:
@@ -507,6 +580,26 @@ def lesson_create_view(request):
         form = LessonForm(user=request.user, initial=initial)
 
     return render(request, 'curriculum/lesson_form.html', {'form': form, 'title': 'Create & Upload Lesson'})
+
+
+def _notify_pod_members_of_new_lesson(lesson, author):
+    lesson_pod = lesson.pod
+    if lesson_pod is None and lesson.module_id:
+        lesson_pod = lesson.module.course.pod
+    if lesson_pod is None:
+        return
+
+    for membership in PodMember.objects.filter(
+        pod=lesson_pod,
+        user__is_active=True,
+        lesson_notifications_enabled=True,
+    ).exclude(user=author).select_related('user'):
+        notify_user(
+            membership.user,
+            f'New lesson in {lesson_pod.name}',
+            lesson.title,
+            reverse('lesson_detail', args=[lesson.pk]),
+        )
 
 
 @login_required
@@ -531,11 +624,7 @@ def lesson_edit_view(request, lesson_id):
                 else:
                     lesson = form.save(commit=False)
                     lesson.content = extracted_text
-                    lesson.module = form.cleaned_data.get('module')
-                    lesson.order = form.cleaned_data.get('order') or 0
-                    if lesson.module:
-                        lesson.pod = lesson.module.course.pod
-                        lesson.is_master_template = lesson.module.course.pod_id is None
+                    _set_lesson_location(lesson, form)
                     filename = f'{slugify(lesson.title) or "lesson"}-{uuid.uuid4().hex}.pdf'
                     lesson.pdf_resource.save(filename, ContentFile(pdf_content), save=False)
                     lesson.save()
@@ -544,11 +633,7 @@ def lesson_edit_view(request, lesson_id):
                     return redirect('lesson_detail', lesson_id=lesson.pk)
             else:
                 lesson = form.save(commit=False)
-                lesson.module = form.cleaned_data.get('module')
-                lesson.order = form.cleaned_data.get('order') or 0
-                if lesson.module:
-                    lesson.pod = lesson.module.course.pod
-                    lesson.is_master_template = lesson.module.course.pod_id is None
+                _set_lesson_location(lesson, form)
                 lesson.save()
                 _delete_unreferenced_lesson_files(old_files)
                 messages.success(request, f"Lesson '{lesson.title}' updated.")
@@ -727,6 +812,146 @@ def quiz_manage_view(request, module_id):
         'settings_form': settings_form,
         'question_form': question_form,
     })
+
+
+@login_required
+def lesson_exercise_manage_view(request, lesson_id):
+    lesson = get_object_or_404(
+        Lesson.objects.select_related('module__course', 'pod'),
+        pk=lesson_id,
+    )
+    if not _can_manage_lesson(request.user, lesson):
+        return HttpResponseForbidden('You cannot edit this lesson.')
+
+    exercise, _ = LessonExercise.objects.get_or_create(
+        lesson=lesson,
+        defaults={'title': f'{lesson.title} Exercise'},
+    )
+    settings_form = LessonExerciseSettingsForm(
+        request.POST or None,
+        initial={'title': exercise.title, 'passing_score': exercise.passing_score},
+    )
+    question_form = QuizQuestionForm(request.POST or None, prefix='question')
+
+    if request.method == 'POST' and 'save_settings' in request.POST:
+        if settings_form.is_valid():
+            exercise.title = settings_form.cleaned_data['title']
+            exercise.passing_score = settings_form.cleaned_data['passing_score']
+            exercise.save(update_fields=['title', 'passing_score'])
+            messages.success(request, 'Exercise settings saved.')
+            return redirect('lesson_exercise_manage', lesson_id=lesson.pk)
+    elif request.method == 'POST' and 'add_question' in request.POST:
+        if question_form.is_valid():
+            with transaction.atomic():
+                question = LessonExerciseQuestion.objects.create(
+                    exercise=exercise,
+                    prompt=question_form.cleaned_data['prompt'],
+                    order=exercise.questions.count(),
+                )
+                correct_choice = question_form.cleaned_data['correct_choice']
+                for index in range(1, 5):
+                    LessonExerciseChoice.objects.create(
+                        question=question,
+                        text=question_form.cleaned_data[f'choice_{index}'],
+                        is_correct=str(index) == correct_choice,
+                        order=index,
+                    )
+            messages.success(request, 'Question added to lesson exercise.')
+            return redirect('lesson_exercise_manage', lesson_id=lesson.pk)
+    elif request.method == 'POST' and 'delete_question' in request.POST:
+        question = get_object_or_404(
+            LessonExerciseQuestion,
+            pk=request.POST.get('delete_question'),
+            exercise=exercise,
+        )
+        if request.POST.get('confirm_action') != 'yes':
+            return render_confirmation(
+                request,
+                title='Remove this exercise question?',
+                message='This permanently removes the question and its answer choices.',
+                confirm_label='Remove question',
+                cancel_url=reverse('lesson_exercise_manage', args=[lesson.pk]),
+                hidden_fields={'delete_question': question.pk},
+            )
+        question.delete()
+        messages.success(request, 'Question removed.')
+        return redirect('lesson_exercise_manage', lesson_id=lesson.pk)
+
+    return render(request, 'curriculum/lesson_exercise_manage.html', {
+        'lesson': lesson,
+        'exercise': exercise,
+        'settings_form': settings_form,
+        'question_form': question_form,
+    })
+
+
+@login_required
+def lesson_exercise_view(request, lesson_id):
+    lesson = get_object_or_404(
+        Lesson.objects.select_related('module__course', 'pod'),
+        pk=lesson_id,
+    )
+    if not _can_view_lesson(request.user, lesson):
+        return HttpResponseForbidden('You do not have access to this lesson exercise.')
+
+    exercise = get_object_or_404(
+        LessonExercise.objects.prefetch_related('questions__choices'),
+        lesson=lesson,
+    )
+    questions = list(exercise.questions.all())
+    latest_attempt = exercise.attempts.filter(user=request.user).first()
+
+    if request.method == 'POST':
+        if not questions:
+            messages.error(request, 'This exercise has no questions yet.')
+            return redirect('lesson_exercise', lesson_id=lesson.pk)
+        if any(not request.POST.get(f'question_{question.pk}') for question in questions):
+            messages.error(request, 'Answer every question before submitting.')
+        else:
+            correct_count = sum(
+                question.choices.filter(
+                    pk=request.POST.get(f'question_{question.pk}'),
+                    is_correct=True,
+                ).exists()
+                for question in questions
+            )
+            score = correct_count * 100 // len(questions)
+            passed = score >= exercise.passing_score
+            LessonExerciseAttempt.objects.create(
+                user=request.user,
+                exercise=exercise,
+                score=score,
+                passed=passed,
+            )
+            if passed:
+                messages.success(request, f'You passed with {score}%.')
+            else:
+                messages.warning(request, f'You scored {score}%. Review the lesson and try again.')
+            return redirect('lesson_exercise', lesson_id=lesson.pk)
+
+    return render(request, 'curriculum/lesson_exercise.html', {
+        'lesson': lesson,
+        'exercise': exercise,
+        'questions': questions,
+        'latest_attempt': latest_attempt,
+    })
+
+
+@login_required
+def lesson_exercise_file_view(request, lesson_id):
+    lesson = get_object_or_404(
+        Lesson.objects.select_related('module__course', 'pod'),
+        pk=lesson_id,
+    )
+    if not _can_view_lesson(request.user, lesson):
+        return HttpResponseForbidden('You do not have access to this lesson worksheet.')
+    if not lesson.exercise_resource:
+        raise Http404('This lesson has no exercise worksheet.')
+    return FileResponse(
+        lesson.exercise_resource.open('rb'),
+        as_attachment=True,
+        filename=lesson.exercise_resource.name.rsplit('/', 1)[-1],
+    )
 
 
 @login_required

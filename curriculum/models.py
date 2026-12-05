@@ -77,6 +77,12 @@ class Lesson(models.Model):
         null=True, 
         help_text="Upload printable PDF study guide or worksheet"
     )
+    exercise_resource = models.FileField(
+        upload_to='lessons/exercises/',
+        blank=True,
+        null=True,
+        help_text="Upload an optional PDF exercise worksheet",
+    )
     
     # Ownership & Relational Context
     created_by = models.ForeignKey(
@@ -115,16 +121,99 @@ class Lesson(models.Model):
             order=self.order,
             audio_file=self.audio_file,
             pdf_resource=self.pdf_resource,
+            exercise_resource=self.exercise_resource,
             created_by=user,
             pod=target_pod,
             is_master_template=False
         )
+        if hasattr(self, 'exercise'):
+            source_exercise = self.exercise
+            exercise = LessonExercise.objects.create(
+                lesson=cloned_lesson,
+                title=source_exercise.title,
+                passing_score=source_exercise.passing_score,
+            )
+            for question in source_exercise.questions.all():
+                cloned_question = LessonExerciseQuestion.objects.create(
+                    exercise=exercise,
+                    prompt=question.prompt,
+                    order=question.order,
+                )
+                LessonExerciseChoice.objects.bulk_create([
+                    LessonExerciseChoice(
+                        question=cloned_question,
+                        text=choice.text,
+                        is_correct=choice.is_correct,
+                        order=choice.order,
+                    )
+                    for choice in question.choices.all()
+                ])
         return cloned_lesson
 
     def __str__(self):
         if self.pod:
             return f"{self.title} [Pod: {self.pod.name}]"
         return f"{self.title} [Master Curriculum]"
+
+
+class LessonExercise(models.Model):
+    lesson = models.OneToOneField(Lesson, on_delete=models.CASCADE, related_name='exercise')
+    title = models.CharField(max_length=200)
+    passing_score = models.PositiveSmallIntegerField(default=70)
+
+    def __str__(self):
+        return f'{self.lesson.title}: {self.title}'
+
+
+class LessonExerciseQuestion(models.Model):
+    exercise = models.ForeignKey(LessonExercise, on_delete=models.CASCADE, related_name='questions')
+    prompt = models.TextField()
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return self.prompt[:80]
+
+
+class LessonExerciseChoice(models.Model):
+    question = models.ForeignKey(
+        LessonExerciseQuestion,
+        on_delete=models.CASCADE,
+        related_name='choices',
+    )
+    text = models.CharField(max_length=500)
+    is_correct = models.BooleanField(default=False)
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return self.text
+
+
+class LessonExerciseAttempt(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='lesson_exercise_attempts',
+    )
+    exercise = models.ForeignKey(
+        LessonExercise,
+        on_delete=models.CASCADE,
+        related_name='attempts',
+    )
+    score = models.PositiveSmallIntegerField(default=0)
+    passed = models.BooleanField(default=False)
+    submitted_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-submitted_at']
+
+    def __str__(self):
+        return f'{self.user.username}: {self.exercise} ({self.score}%)'
 
 
 class LessonProgress(models.Model):
@@ -140,6 +229,23 @@ class LessonProgress(models.Model):
 
     def __str__(self):
         return f'{self.user.username} completed {self.lesson.title}'
+
+
+class LessonComment(models.Model):
+    lesson = models.ForeignKey(Lesson, on_delete=models.CASCADE, related_name='comments')
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='lesson_comments',
+    )
+    body = models.TextField(max_length=3000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f'Comment on {self.lesson.title} by {self.author.username}'
 
 
 class ModuleQuiz(models.Model):

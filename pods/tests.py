@@ -1,18 +1,19 @@
-from io import BytesIO
+from io import BytesIO, StringIO
 import tempfile
-from datetime import timedelta
+from datetime import timedelta, timezone as datetime_timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core import mail
+from django.core.management import call_command
 from django.test import TestCase
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from pypdf import PdfWriter
 
-from accounts.models import CustomUser
+from accounts.models import CustomUser, Notification
 from curriculum.models import Course, Lesson, Module
 from .books import prepare_book_document
 from .models import (
@@ -25,7 +26,16 @@ from .models import (
     PodMeeting,
     PodMember,
     PodMessage,
+    PodPrivateMessage,
+    PodDailyCheckIn,
     PodMentor,
+    PodAnnouncement,
+    PodPrayerRequest,
+    PodWeeklyGoal,
+    PodResource,
+    PodMeetingAttendance,
+    PodMeetingComment,
+    PodReminderDelivery,
 )
 
 
@@ -139,6 +149,60 @@ class PodPageTests(TestCase):
         self.assertTrue(PodMember.objects.filter(pod=pod, user=self.leader, role='LEADER').exists())
         self.assertTrue(PodMentor.objects.filter(pod=pod, mentor=mentor).exists())
 
+    def test_mentor_can_create_pod_pod_lesson_and_teach_master_lesson(self):
+        mentor = CustomUser.objects.create_user(
+            username='independent-mentor',
+            password='test-password',
+            role='mentor',
+        )
+        self.client.force_login(mentor)
+        create_pod_response = self.client.post(
+            reverse('pod_create'),
+            {'name': 'Mentor-led Pod', 'description': 'A Pod led by a mentor.'},
+            secure=True,
+        )
+        self.assertEqual(create_pod_response.status_code, 302)
+        pod = Pod.objects.get(name='Mentor-led Pod')
+        self.assertEqual(pod.leader, mentor)
+
+        lesson_response = self.client.post(
+            reverse('lesson_create'),
+            {
+                'title': 'Mentor Pod lesson',
+                'description': 'A lesson for this Pod.',
+                'content': 'This is a lesson created for the mentor Pod.',
+                'discussion_questions': '',
+                'module': '',
+                'pod': str(pod.pk),
+                'order': '0',
+                'is_master_template': '',
+                'audio_file': '',
+                'pdf_resource': '',
+                'exercise_resource': '',
+            },
+            secure=True,
+        )
+        self.assertEqual(lesson_response.status_code, 302)
+        pod_lesson = Lesson.objects.get(title='Mentor Pod lesson')
+        self.assertEqual(pod_lesson.pod, pod)
+        self.assertFalse(pod_lesson.is_master_template)
+
+        master_lesson = Lesson.objects.create(
+            title='Master lesson to teach',
+            content='Master curriculum content.',
+            created_by=mentor,
+            is_master_template=True,
+        )
+        teach_response = self.client.post(
+            reverse('teach_this', args=[master_lesson.pk]),
+            {'target_pod': pod.pk},
+            secure=True,
+        )
+        self.assertEqual(teach_response.status_code, 302)
+        taught_lesson = Lesson.objects.get(title='Master lesson to teach (Pod Edition)')
+        self.assertEqual(taught_lesson.pod, pod)
+        self.assertFalse(taught_lesson.is_master_template)
+
     def test_admin_can_add_members_and_assign_mentors(self):
         admin = CustomUser.objects.create_user(
             username='pod-admin',
@@ -207,6 +271,183 @@ class PodPageTests(TestCase):
         )
         self.assertTrue(all('Weekly check-in' in message.subject for message in mail.outbox))
         self.assertTrue(all('Bring your reflections.' in message.body for message in mail.outbox))
+
+    def test_member_and_leader_can_exchange_private_messages(self):
+        private_chat_url = reverse(
+            'pod_private_chat',
+            args=[self.pod.pk, self.member.pk],
+        )
+        self.client.force_login(self.member)
+
+        member_response = self.client.post(
+            private_chat_url,
+            {'body': 'Could we talk about this privately?'},
+            secure=True,
+        )
+
+        self.assertRedirects(member_response, private_chat_url, fetch_redirect_response=False)
+        self.assertTrue(
+            PodPrivateMessage.objects.filter(
+                pod=self.pod,
+                member=self.member,
+                sender=self.member,
+                body='Could we talk about this privately?',
+            ).exists()
+        )
+        self.client.force_login(self.leader)
+        leader_response = self.client.post(
+            private_chat_url,
+            {'body': 'Of course, let us talk.'},
+            secure=True,
+        )
+        self.assertRedirects(leader_response, private_chat_url, fetch_redirect_response=False)
+        page_response = self.client.get(private_chat_url, secure=True)
+        self.assertContains(page_response, 'Could we talk about this privately?')
+        self.assertContains(page_response, 'Of course, let us talk.')
+
+    def test_leader_can_enable_daily_checkins_and_review_member_entries(self):
+        self.client.force_login(self.member)
+        pod_url = reverse('pod_detail', args=[self.pod.pk])
+        disabled_response = self.client.get(pod_url, secure=True)
+        self.assertNotContains(disabled_response, 'Daily prayer and devotional life')
+
+        self.client.force_login(self.leader)
+        enable_response = self.client.post(
+            pod_url,
+            {'toggle_daily_checkins': '1', 'daily_checkins_enabled': 'on'},
+            secure=True,
+        )
+        self.assertRedirects(enable_response, pod_url, fetch_redirect_response=False)
+        self.pod.refresh_from_db()
+        self.assertTrue(self.pod.daily_checkins_enabled)
+
+        checkin_date = timezone.localdate().isoformat()
+        self.client.force_login(self.member)
+        member_submit = self.client.post(
+            pod_url,
+            {
+                'save_daily_checkin': '1',
+                'date': checkin_date,
+                'prayer_hours': '1',
+                'prayer_minutes': '20',
+                'devotional_notes': 'Studied Psalm 23 and reflected on trust.',
+            },
+            secure=True,
+        )
+        self.assertRedirects(
+            member_submit,
+            f'{pod_url}?date={checkin_date}#daily-checkins',
+            fetch_redirect_response=False,
+        )
+        checkin = PodDailyCheckIn.objects.get(
+            pod=self.pod,
+            user=self.member,
+            date=timezone.localdate(),
+        )
+        self.assertEqual((checkin.prayer_hours, checkin.prayer_minutes), (1, 20))
+
+        other_member = CustomUser.objects.create_user(
+            username='pod-checkin-other',
+            password='test-password',
+        )
+        PodMember.objects.create(pod=self.pod, user=other_member, role='MEMBER')
+        PodDailyCheckIn.objects.create(
+            pod=self.pod,
+            user=other_member,
+            date=timezone.localdate(),
+            devotional_notes='Private second-member notes.',
+        )
+
+        member_page = self.client.get(
+            f'{pod_url}?date={checkin_date}',
+            secure=True,
+        )
+        self.assertContains(member_page, 'Studied Psalm 23')
+        self.assertNotContains(member_page, 'Private second-member notes.')
+
+        self.client.force_login(self.leader)
+        leader_page = self.client.get(
+            f'{pod_url}?date={checkin_date}',
+            secure=True,
+        )
+        self.assertContains(leader_page, 'Studied Psalm 23')
+        self.assertContains(leader_page, 'Private second-member notes.')
+
+    def test_daily_checkins_can_be_updated_and_future_dates_are_rejected(self):
+        self.pod.daily_checkins_enabled = True
+        self.pod.save(update_fields=['daily_checkins_enabled'])
+        self.client.force_login(self.member)
+        pod_url = reverse('pod_detail', args=[self.pod.pk])
+        today = timezone.localdate()
+        payload = {
+            'save_daily_checkin': '1',
+            'date': today.isoformat(),
+            'prayer_hours': '0',
+            'prayer_minutes': '30',
+            'devotional_notes': 'First note.',
+        }
+
+        self.client.post(pod_url, payload, secure=True)
+        payload['devotional_notes'] = 'Updated note.'
+        update_response = self.client.post(pod_url, payload, secure=True)
+        self.assertEqual(update_response.status_code, 302)
+        self.assertEqual(
+            PodDailyCheckIn.objects.filter(
+                pod=self.pod,
+                user=self.member,
+                date=today,
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            PodDailyCheckIn.objects.get(pod=self.pod, user=self.member, date=today).devotional_notes,
+            'Updated note.',
+        )
+
+        future_response = self.client.post(
+            pod_url,
+            {
+                **payload,
+                'date': (today + timedelta(days=1)).isoformat(),
+            },
+            secure=True,
+        )
+        self.assertEqual(future_response.status_code, 200)
+        self.assertEqual(PodDailyCheckIn.objects.filter(pod=self.pod, user=self.member).count(), 1)
+
+    def test_non_leader_cannot_enable_daily_checkins(self):
+        self.client.force_login(self.member)
+
+        response = self.client.post(
+            reverse('pod_detail', args=[self.pod.pk]),
+            {'toggle_daily_checkins': '1', 'daily_checkins_enabled': 'on'},
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.pod.refresh_from_db()
+        self.assertFalse(self.pod.daily_checkins_enabled)
+
+    def test_private_chat_is_not_visible_to_other_pod_participants_or_outsiders(self):
+        other_member = CustomUser.objects.create_user(
+            username='pod-other-member',
+            password='test-password',
+        )
+        outsider = CustomUser.objects.create_user(
+            username='pod-outsider',
+            password='test-password',
+        )
+        PodMember.objects.create(pod=self.pod, user=other_member, role='MEMBER')
+        private_chat_url = reverse(
+            'pod_private_chat',
+            args=[self.pod.pk, self.member.pk],
+        )
+
+        for user in (other_member, outsider):
+            with self.subTest(user=user.username):
+                self.client.force_login(user)
+                response = self.client.get(private_chat_url, secure=True)
+                self.assertEqual(response.status_code, 403)
 
     def test_meeting_is_scheduled_and_email_failure_is_reported(self):
         self.client.force_login(self.member)
@@ -598,3 +839,216 @@ class PodPageTests(TestCase):
         self.assertFalse(Lesson.objects.filter(pk=lesson.pk).exists())
         self.assertFalse(audio_path.exists())
         self.assertFalse(book_path.exists())
+
+
+class PodCommunityTests(TestCase):
+    def setUp(self):
+        self.leader = CustomUser.objects.create_user(
+            username='community-leader',
+            password='test-password',
+        )
+        self.member = CustomUser.objects.create_user(
+            username='community-member',
+            password='test-password',
+        )
+        self.other_member = CustomUser.objects.create_user(
+            username='community-other-member',
+            password='test-password',
+        )
+        self.pod = Pod.objects.create(name='Community Pod', leader=self.leader)
+        PodMember.objects.create(pod=self.pod, user=self.leader, role='LEADER')
+        PodMember.objects.create(pod=self.pod, user=self.member, role='MEMBER')
+        PodMember.objects.create(pod=self.pod, user=self.other_member, role='MEMBER')
+
+    def test_private_prayer_requests_and_weekly_goals_respect_visibility(self):
+        week_start = timezone.localdate()
+        week_start -= timedelta(days=week_start.weekday())
+        self.client.force_login(self.member)
+
+        prayer_response = self.client.post(
+            reverse('pod_community', args=[self.pod.pk]),
+            {
+                'add_prayer_request': '1',
+                'title': 'Private prayer',
+                'body': 'A personal request.',
+                'visibility': 'leader',
+            },
+            secure=True,
+        )
+        goal_response = self.client.post(
+            reverse('pod_community', args=[self.pod.pk]),
+            {
+                'save_weekly_goal': '1',
+                'week_start': week_start.isoformat(),
+                'goal': 'Read and reflect daily.',
+                'reflection': 'I am getting started.',
+            },
+            secure=True,
+        )
+
+        self.assertEqual(prayer_response.status_code, 302)
+        self.assertEqual(goal_response.status_code, 302)
+        self.client.force_login(self.other_member)
+        peer_response = self.client.get(
+            reverse('pod_community', args=[self.pod.pk]),
+            secure=True,
+        )
+        self.assertNotContains(peer_response, 'A personal request.')
+        self.assertNotContains(peer_response, 'Read and reflect daily.')
+
+        self.client.force_login(self.leader)
+        leader_response = self.client.get(
+            reverse('pod_community', args=[self.pod.pk]),
+            secure=True,
+        )
+        self.assertContains(leader_response, 'A personal request.')
+        self.assertContains(leader_response, 'Read and reflect daily.')
+        self.assertEqual(PodPrayerRequest.objects.get().visibility, 'leader')
+        self.assertEqual(PodWeeklyGoal.objects.get().user, self.member)
+
+    def test_leader_can_publish_announcement_and_resource(self):
+        self.client.force_login(self.leader)
+
+        announcement_response = self.client.post(
+            reverse('pod_community', args=[self.pod.pk]),
+            {
+                'publish_announcement': '1',
+                'title': 'This week',
+                'body': 'We meet on Friday.',
+            },
+            secure=True,
+        )
+        resource_response = self.client.post(
+            reverse('pod_community', args=[self.pod.pk]),
+            {
+                'add_resource': '1',
+                'title': 'Study notes',
+                'resource_type': 'note',
+                'notes': 'Read the assigned passage.',
+            },
+            secure=True,
+        )
+
+        self.assertEqual(announcement_response.status_code, 302)
+        self.assertEqual(resource_response.status_code, 302)
+        self.assertEqual(PodAnnouncement.objects.count(), 1)
+        self.assertEqual(PodResource.objects.count(), 1)
+
+        self.client.force_login(self.member)
+        member_response = self.client.get(
+            reverse('pod_community', args=[self.pod.pk]),
+            secure=True,
+        )
+        self.assertContains(member_response, 'We meet on Friday.')
+        self.assertContains(member_response, 'Read the assigned passage.')
+        denied_response = self.client.post(
+            reverse('pod_community', args=[self.pod.pk]),
+            {
+                'publish_announcement': '1',
+                'title': 'Unauthorized',
+                'body': 'Members cannot publish announcements.',
+            },
+            secure=True,
+        )
+        self.assertEqual(denied_response.status_code, 403)
+        self.assertEqual(PodAnnouncement.objects.count(), 1)
+
+    def test_leader_records_attendance_and_members_can_comment(self):
+        meeting = PodMeeting.objects.create(
+            pod=self.pod,
+            created_by=self.leader,
+            title='Weekly gathering',
+            scheduled_at=timezone.now() + timedelta(days=2),
+        )
+        self.client.force_login(self.leader)
+        attendance_response = self.client.post(
+            reverse('pod_meeting_detail', args=[self.pod.pk, meeting.pk]),
+            {
+                'save_attendance': '1',
+                'present_members': [str(self.member.pk)],
+            },
+            secure=True,
+        )
+        self.assertEqual(attendance_response.status_code, 302)
+        self.assertTrue(PodMeetingAttendance.objects.get(
+            meeting=meeting,
+            user=self.member,
+        ).attended)
+
+        self.client.force_login(self.member)
+        comment_response = self.client.post(
+            reverse('pod_meeting_detail', args=[self.pod.pk, meeting.pk]),
+            {
+                'add_meeting_comment': '1',
+                'body': 'I will bring the notes.',
+            },
+            secure=True,
+        )
+        self.assertEqual(comment_response.status_code, 302)
+        self.assertEqual(PodMeetingComment.objects.get().author, self.member)
+        detail_response = self.client.get(
+            reverse('pod_meeting_detail', args=[self.pod.pk, meeting.pk]),
+            secure=True,
+        )
+        self.assertContains(detail_response, 'Present')
+        self.assertContains(detail_response, 'I will bring the notes.')
+
+    def test_notification_preferences_can_be_saved_per_pod(self):
+        self.client.force_login(self.member)
+
+        response = self.client.post(
+            reverse('pod_detail', args=[self.pod.pk]),
+            {
+                'save_notification_preferences': '1',
+                'meeting_reminders_enabled': 'on',
+                'lesson_notifications_enabled': 'on',
+            },
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        membership = PodMember.objects.get(pod=self.pod, user=self.member)
+        self.assertTrue(membership.meeting_reminders_enabled)
+        self.assertTrue(membership.lesson_notifications_enabled)
+        self.assertFalse(membership.checkin_reminders_enabled)
+        self.assertFalse(membership.announcement_notifications_enabled)
+        self.assertFalse(membership.discussion_notifications_enabled)
+
+    def test_reminder_command_sends_each_due_reminder_once(self):
+        self.pod.daily_checkins_enabled = True
+        self.pod.save(update_fields=['daily_checkins_enabled'])
+        now = timezone.now().astimezone(datetime_timezone.utc).replace(
+            hour=20,
+            minute=15,
+            second=0,
+            microsecond=0,
+        )
+        PodDailyCheckIn.objects.create(
+            pod=self.pod,
+            user=self.member,
+            date=now.date(),
+            devotional_notes='Already checked in.',
+        )
+        meeting = PodMeeting.objects.create(
+            pod=self.pod,
+            created_by=self.leader,
+            title='Tomorrow gathering',
+            scheduled_at=now + timedelta(hours=3),
+        )
+
+        with patch(
+            'pods.management.commands.send_pod_reminders.timezone.now',
+            return_value=now,
+        ):
+            call_command('send_pod_reminders', stdout=StringIO())
+            call_command('send_pod_reminders', stdout=StringIO())
+
+        self.assertEqual(PodReminderDelivery.objects.count(), 5)
+        self.assertEqual(Notification.objects.filter(user=self.member).count(), 1)
+        self.assertEqual(
+            Notification.objects.filter(
+                user=self.member,
+                related_url=f'/pods/{self.pod.pk}/meetings/{meeting.pk}/',
+            ).count(),
+            1,
+        )

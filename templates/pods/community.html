@@ -1,0 +1,161 @@
+{% extends 'base.html' %}
+
+{% block title %}Pod Space | {{ pod.name }}{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-5xl space-y-6">
+    <header class="flex flex-wrap items-end justify-between gap-3">
+        <div>
+            <a href="{% url 'pod_detail' pod.id %}" class="text-sm font-semibold text-indigo-700 hover:underline">&larr; {{ pod.name }}</a>
+            <h1 class="mt-2 text-3xl font-bold text-indigo-950">Pod learning space</h1>
+            <p class="mt-1 text-sm text-gray-600">Announcements, shared learning resources, prayer requests and weekly goals.</p>
+        </div>
+    </header>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-xl font-bold text-indigo-950">Announcements</h2>
+        </div>
+        <div class="mt-4 space-y-3">
+            {% for announcement in announcements %}
+            <article class="rounded-lg border {% if announcement.is_pinned %}border-amber-200 bg-amber-50{% else %}border-gray-100 bg-gray-50{% endif %} p-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="font-semibold text-indigo-950">{{ announcement.title }}{% if announcement.is_pinned %}<span class="ml-2 text-xs font-bold uppercase text-amber-800">Pinned</span>{% endif %}</h3>
+                    <time class="text-xs text-gray-500">{{ announcement.created_at|date:"M d, Y g:i A" }}</time>
+                </div>
+                <p class="mt-2 whitespace-pre-wrap text-sm text-gray-700">{{ announcement.body }}</p>
+                <p class="mt-2 text-xs text-gray-500">Posted by {{ announcement.author.get_full_name|default:announcement.author.username|default:"Pod leader" }}</p>
+            </article>
+            {% empty %}
+            <p class="text-sm text-gray-500">There are no announcements yet.</p>
+            {% endfor %}
+        </div>
+        {% if can_manage %}
+        <details class="mt-4 border-t pt-4">
+            <summary class="cursor-pointer font-semibold text-indigo-800">Post an announcement</summary>
+            <form method="post" class="mt-3 space-y-3">
+                {% csrf_token %}
+                <input type="hidden" name="publish_announcement" value="1">
+                {{ announcement_form.as_p }}
+                <button type="submit" class="rounded-lg bg-indigo-800 px-4 py-2 font-semibold text-white hover:bg-indigo-900">Publish</button>
+            </form>
+        </details>
+        {% endif %}
+    </section>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+        <h2 class="text-xl font-bold text-indigo-950">Prayer requests</h2>
+        <p class="mt-1 text-sm text-gray-600">Choose whether each request is shared with the Pod or only with its leader.</p>
+        {% if can_participate %}
+        <details class="mt-3">
+            <summary class="cursor-pointer font-semibold text-indigo-800">Share a prayer request</summary>
+            <form method="post" class="mt-3 space-y-3">
+                {% csrf_token %}
+                <input type="hidden" name="add_prayer_request" value="1">
+                {{ prayer_request_form.as_p }}
+                <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white hover:bg-emerald-800">Share request</button>
+            </form>
+        </details>
+        {% endif %}
+        <div class="mt-4 grid gap-3 md:grid-cols-2">
+            {% for prayer_request in prayer_requests %}
+            <article class="rounded-lg border border-emerald-100 p-4">
+                <div class="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                        <h3 class="font-semibold text-emerald-950">{{ prayer_request.title }}</h3>
+                        <p class="mt-1 text-xs text-gray-500">By {{ prayer_request.author.get_full_name|default:prayer_request.author.username }} · {% if prayer_request.visibility == 'leader' %}Private to leader{% else %}Shared with Pod{% endif %}</p>
+                    </div>
+                    <span class="rounded-full px-2.5 py-1 text-xs font-semibold {% if prayer_request.status == 'answered' %}bg-emerald-100 text-emerald-800{% else %}bg-amber-100 text-amber-800{% endif %}">{{ prayer_request.get_status_display }}</span>
+                </div>
+                <p class="mt-3 whitespace-pre-wrap text-sm text-gray-700">{{ prayer_request.body }}</p>
+                {% if is_leader or prayer_request.author_id == user.id %}
+                <form method="post" class="mt-3">
+                    {% csrf_token %}
+                    <input type="hidden" name="update_prayer_request" value="{{ prayer_request.id }}">
+                    <label class="sr-only" for="prayer-status-{{ prayer_request.id }}">Prayer request status</label>
+                    <select id="prayer-status-{{ prayer_request.id }}" name="status" class="rounded border border-gray-300 p-2 text-sm">
+                        {% for value, label in prayer_status_choices %}
+                        <option value="{{ value }}" {% if prayer_request.status == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit" class="ml-1 rounded border px-3 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">Update</button>
+                </form>
+                {% endif %}
+            </article>
+            {% empty %}
+            <p class="text-sm text-gray-500">No prayer requests have been shared.</p>
+            {% endfor %}
+        </div>
+    </section>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <h2 class="text-xl font-bold text-indigo-950">Weekly goals and reflections</h2>
+                <p class="mt-1 text-sm text-gray-600">Your goal and reflection are private to you and the Pod leader.</p>
+            </div>
+            <div class="flex items-center gap-2">
+                <a href="{% url 'pod_community' pod.id %}?week={{ previous_week|date:'Y-m-d' }}" aria-label="Previous week" class="rounded border px-3 py-2 text-gray-700 hover:bg-gray-50">&larr;</a>
+                <span class="text-sm font-semibold text-gray-800">Week of {{ selected_week|date:"M d, Y" }}</span>
+                {% if next_week <= current_week %}
+                <a href="{% url 'pod_community' pod.id %}?week={{ next_week|date:'Y-m-d' }}" aria-label="Next week" class="rounded border px-3 py-2 text-gray-700 hover:bg-gray-50">&rarr;</a>
+                {% else %}
+                <span aria-hidden="true" class="rounded border px-3 py-2 text-gray-300">&rarr;</span>
+                {% endif %}
+            </div>
+        </div>
+        {% if can_participate %}
+        <form method="post" class="mt-4 space-y-3 border-t pt-4">
+            {% csrf_token %}
+            <input type="hidden" name="save_weekly_goal" value="1">
+            {{ weekly_goal_form.as_p }}
+            <button type="submit" class="rounded-lg bg-indigo-800 px-4 py-2 font-semibold text-white hover:bg-indigo-900">Save weekly goal</button>
+        </form>
+        {% endif %}
+        {% if is_leader %}
+        <div class="mt-5 border-t pt-4">
+            <h3 class="font-semibold text-indigo-900">Pod member goals for this week</h3>
+            <div class="mt-3 space-y-3">
+                {% for entry in weekly_goals %}
+                <article class="rounded-lg bg-indigo-50 p-4">
+                    <h4 class="font-semibold text-indigo-950">{{ entry.user.get_full_name|default:entry.user.username }}</h4>
+                    <p class="mt-2 text-sm"><strong>Goal:</strong> {{ entry.goal }}</p>
+                    {% if entry.reflection %}<p class="mt-2 whitespace-pre-wrap text-sm"><strong>Reflection:</strong> {{ entry.reflection }}</p>{% endif %}
+                </article>
+                {% empty %}
+                <p class="text-sm text-gray-500">No member goals have been submitted for this week.</p>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+    </section>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+        <h2 class="text-xl font-bold text-indigo-950">Learning resources</h2>
+        <p class="mt-1 text-sm text-gray-600">Resources are added by the Pod leader. Members can open links and study notes; uploaded files are not supported here.</p>
+        <div class="mt-4 grid gap-3 md:grid-cols-2">
+            {% for resource in resources %}
+            <article class="rounded-lg border border-violet-100 p-4">
+                <p class="text-xs font-semibold uppercase tracking-wide text-violet-700">{{ resource.get_resource_type_display }}</p>
+                <h3 class="mt-1 font-semibold text-violet-950">{{ resource.title }}</h3>
+                {% if resource.url %}<a href="{{ resource.url }}" target="_blank" rel="noopener noreferrer" class="mt-2 inline-block break-all text-sm font-semibold text-indigo-700 hover:underline">{{ resource.url }}</a>{% endif %}
+                {% if resource.notes %}<p class="mt-2 whitespace-pre-wrap text-sm text-gray-700">{{ resource.notes }}</p>{% endif %}
+            </article>
+            {% empty %}
+            <p class="text-sm text-gray-500">The Pod leader has not added any resources yet.</p>
+            {% endfor %}
+        </div>
+        {% if can_manage %}
+        <details class="mt-4 border-t pt-4">
+            <summary class="cursor-pointer font-semibold text-violet-800">Add a link or study note</summary>
+            <form method="post" class="mt-3 space-y-3">
+                {% csrf_token %}
+                <input type="hidden" name="add_resource" value="1">
+                {{ resource_form.as_p }}
+                <button type="submit" class="rounded-lg bg-violet-800 px-4 py-2 font-semibold text-white hover:bg-violet-900">Add resource</button>
+            </form>
+        </details>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

@@ -1,5 +1,8 @@
+import logging
 import smtplib
 import uuid
+import calendar
+from datetime import date, datetime
 from pathlib import Path
 from datetime import timedelta
 
@@ -13,6 +16,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.http import FileResponse, Http404, HttpResponseForbidden
 from django.utils import timezone, formats
+from django.utils.dateparse import parse_date
 from django.utils.text import slugify
 from django.urls import reverse
 from django.views.decorators.http import require_POST
@@ -32,6 +36,15 @@ from .models import (
     PodMember,
     PodMentor,
     PodMessage,
+    PodPrivateMessage,
+    PodDailyCheckIn,
+    PodAnnouncement,
+    PodPrayerRequest,
+    PodWeeklyGoal,
+    PodResource,
+    PodMeetingAttendance,
+    PodMeetingActionItem,
+    PodMeetingComment,
 )
 from .forms import (
     AddMemberForm,
@@ -44,7 +57,20 @@ from .forms import (
     PodForm,
     PodMeetingForm,
     PodMessageForm,
+    PodPrivateMessageForm,
+    PodDailyCheckInForm,
+    PodAnnouncementForm,
+    PodPrayerRequestForm,
+    PodWeeklyGoalForm,
+    PodResourceForm,
+    PodMeetingFollowUpForm,
+    PodMeetingActionItemForm,
+    PodMeetingAttendanceForm,
+    PodMeetingCommentForm,
+    PodNotificationPreferencesForm,
 )
+
+logger = logging.getLogger(__name__)
 
 User = get_user_model()
 
@@ -184,8 +210,10 @@ def pod_detail_view(request, pod_id):
         return redirect('pod_list')
 
     members = pod.memberships.select_related('user').all()
+    current_membership = PodMember.objects.filter(pod=pod, user=request.user).first()
 
     can_manage_members = is_leader or is_admin
+    can_manage_daily_checkins = is_leader or is_admin
     can_participate = user_can_participate_in_pod(request.user, pod)
     add_member_form = AddMemberForm()
     assign_mentors_form = AssignMentorsForm(
@@ -193,12 +221,49 @@ def pod_detail_view(request, pod_id):
     )
     message_form = PodMessageForm()
     meeting_form = PodMeetingForm()
+    notification_preferences_form = (
+        PodNotificationPreferencesForm(instance=current_membership)
+        if current_membership else None
+    )
     book = pod.reading_books.filter(is_current=True).first()
     book_form = PodBookForm()
     book_review_form = None
     book_weeks = []
     available_week_count = 0
     book_completion_percent = 0
+    today = timezone.localdate()
+    selected_date = today
+    month_value = request.GET.get('month', '')
+    if month_value:
+        try:
+            selected_month = datetime.strptime(month_value, '%Y-%m').date().replace(day=1)
+        except ValueError:
+            messages.error(request, 'Choose a valid month for the daily check-in calendar.')
+            selected_month = today.replace(day=1)
+        if selected_month > today.replace(day=1):
+            messages.info(request, 'Future months are not available in the daily check-in calendar.')
+            selected_month = today.replace(day=1)
+    else:
+        selected_month = today.replace(day=1)
+
+    date_value = request.POST.get('date') if request.method == 'POST' else request.GET.get('date')
+    if date_value:
+        parsed_date = parse_date(date_value)
+        if parsed_date:
+            selected_date = parsed_date
+        elif request.method == 'GET':
+            messages.error(request, 'Choose a valid date for the daily check-in calendar.')
+    elif month_value:
+        selected_date = selected_month.replace(
+            day=min(today.day, calendar.monthrange(selected_month.year, selected_month.month)[1]),
+        )
+    if date_value:
+        selected_month = selected_date.replace(day=1)
+
+    daily_checkin_form = PodDailyCheckInForm(
+        request.POST if 'save_daily_checkin' in request.POST else None,
+        initial={'date': selected_date},
+    )
 
     if book:
         days_since_start = (timezone.localdate() - book.started_on).days
@@ -317,7 +382,47 @@ def pod_detail_view(request, pod_id):
                 'member_progress': member_progress,
             })
 
-    if can_manage_members and request.method == 'POST' and 'assign_book' in request.POST:
+    if request.method == 'POST' and 'save_notification_preferences' in request.POST:
+        if not current_membership:
+            return HttpResponseForbidden('Only Pod members can update their notification preferences.')
+        notification_preferences_form = PodNotificationPreferencesForm(
+            request.POST,
+            instance=current_membership,
+        )
+        if notification_preferences_form.is_valid():
+            notification_preferences_form.save()
+            messages.success(request, 'Your Pod notification preferences were saved.')
+            return redirect('pod_detail', pod_id=pod.pk)
+    elif request.method == 'POST' and 'toggle_daily_checkins' in request.POST:
+        if not can_manage_daily_checkins:
+            return HttpResponseForbidden('Only this Pod leader can change daily check-in settings.')
+        pod.daily_checkins_enabled = request.POST.get('daily_checkins_enabled') == 'on'
+        pod.save(update_fields=['daily_checkins_enabled'])
+        if pod.daily_checkins_enabled:
+            messages.success(request, 'Daily prayer and devotional check-ins are enabled.')
+        else:
+            messages.success(request, 'Daily prayer and devotional check-ins are disabled.')
+        return redirect('pod_detail', pod_id=pod.pk)
+    elif request.method == 'POST' and 'save_daily_checkin' in request.POST:
+        if not pod.daily_checkins_enabled or not (is_leader or is_member):
+            return HttpResponseForbidden('Daily check-ins are not available to you in this Pod.')
+        if daily_checkin_form.is_valid():
+            selected_date = daily_checkin_form.cleaned_data['date']
+            PodDailyCheckIn.objects.update_or_create(
+                pod=pod,
+                user=request.user,
+                date=selected_date,
+                defaults={
+                    'prayer_hours': daily_checkin_form.cleaned_data['prayer_hours'] or 0,
+                    'prayer_minutes': daily_checkin_form.cleaned_data['prayer_minutes'] or 0,
+                    'devotional_notes': daily_checkin_form.cleaned_data['devotional_notes'],
+                },
+            )
+            messages.success(request, 'Your daily check-in was saved.')
+            return redirect(
+                f"{reverse('pod_detail', args=[pod.pk])}?date={selected_date.isoformat()}#daily-checkins"
+            )
+    elif can_manage_members and request.method == 'POST' and 'assign_book' in request.POST:
         book_form = PodBookForm(request.POST, request.FILES)
         if book_form.is_valid():
             uploaded_document = book_form.cleaned_data['document']
@@ -466,6 +571,7 @@ def pod_detail_view(request, pod_id):
             try:
                 send_mass_mail(emails, fail_silently=False)
             except (smtplib.SMTPException, OSError):
+                logger.exception('Could not send Pod meeting email notifications.')
                 messages.error(
                     request,
                     'The meeting was scheduled, but we could not send its email notifications.',
@@ -474,11 +580,98 @@ def pod_detail_view(request, pod_id):
             messages.success(request, "Pod meeting scheduled.")
             return redirect('pod_detail', pod_id=pod.id)
 
+    can_view_daily_checkins = (
+        pod.daily_checkins_enabled
+        and (is_leader or is_member)
+    )
+    daily_checkin_weeks = []
+    daily_checkin_entries = []
+    daily_member_statuses = []
+    selected_daily_checkin = None
+    previous_month = (
+        selected_month.replace(day=1) - timedelta(days=1)
+    ).replace(day=1)
+    next_month = (
+        selected_month.replace(day=28) + timedelta(days=4)
+    ).replace(day=1)
+    if can_view_daily_checkins:
+        member_user_ids = [member.user_id for member in members]
+        month_entries = list(
+            pod.daily_checkins.filter(
+                user_id__in=member_user_ids,
+                date__year=selected_month.year,
+                date__month=selected_month.month,
+            ).select_related('user')
+        )
+        entries_by_member_and_date = {
+            (entry.user_id, entry.date): entry
+            for entry in month_entries
+        }
+        entries_by_date = {}
+        for entry in month_entries:
+            entries_by_date.setdefault(entry.date, []).append(entry)
+
+        for week in calendar.monthcalendar(selected_month.year, selected_month.month):
+            calendar_week = []
+            for day in week:
+                if not day:
+                    calendar_week.append(None)
+                    continue
+                day_date = selected_month.replace(day=day)
+                day_entries = entries_by_date.get(day_date, [])
+                calendar_week.append({
+                    'day': day,
+                    'date': day_date.isoformat(),
+                    'selected': day_date == selected_date,
+                    'future': day_date > today,
+                    'has_checkin': bool(day_entries) if is_leader else (
+                        (request.user.pk, day_date) in entries_by_member_and_date
+                    ),
+                    'checkin_count': len(day_entries) if is_leader else 0,
+                })
+            daily_checkin_weeks.append(calendar_week)
+
+        selected_daily_checkin = entries_by_member_and_date.get(
+            (request.user.pk, selected_date)
+        )
+        if is_leader:
+            daily_checkin_entries = entries_by_date.get(selected_date, [])
+            checkins_by_user = {
+                entry.user_id: entry
+                for entry in daily_checkin_entries
+            }
+            daily_member_statuses = [
+                {
+                    'user': member.user,
+                    'checkin': checkins_by_user.get(member.user_id),
+                }
+                for member in members
+            ]
+        if request.method == 'GET':
+            daily_checkin_form = PodDailyCheckInForm(initial={
+                'date': selected_date,
+                'prayer_hours': (
+                    selected_daily_checkin.prayer_hours
+                    if selected_daily_checkin else 0
+                ),
+                'prayer_minutes': (
+                    selected_daily_checkin.prayer_minutes
+                    if selected_daily_checkin else 0
+                ),
+                'devotional_notes': (
+                    selected_daily_checkin.devotional_notes
+                    if selected_daily_checkin else ''
+                ),
+            })
+
     context = {
         'pod': pod,
         'members': members,
         'mentors': pod.mentors.select_related('mentor').all(),
         'chat_messages': pod.messages.select_related('author').all(),
+        'private_chat_members': pod.memberships.select_related('user').exclude(
+            user=pod.leader,
+        ),
         'meetings': pod.meetings.select_related('created_by').all(),
         'is_leader': is_leader,
         'is_member': is_member,
@@ -492,6 +685,19 @@ def pod_detail_view(request, pod_id):
         'message_form': message_form,
         'meeting_form': meeting_form,
         'can_manage_join_code': can_manage_members,
+        'can_manage_daily_checkins': can_manage_daily_checkins,
+        'notification_preferences_form': notification_preferences_form,
+        'can_view_daily_checkins': can_view_daily_checkins,
+        'daily_checkin_form': daily_checkin_form,
+        'daily_checkin_weeks': daily_checkin_weeks,
+        'daily_checkin_entries': daily_checkin_entries,
+        'daily_member_statuses': daily_member_statuses,
+        'selected_daily_checkin': selected_daily_checkin,
+        'selected_date': selected_date,
+        'selected_month': selected_month,
+        'previous_month': previous_month,
+        'next_month': next_month,
+        'can_advance_checkin_month': selected_month < today.replace(day=1),
         'book': book,
         'book_form': book_form,
         'book_review_form': book_review_form,
@@ -502,6 +708,356 @@ def pod_detail_view(request, pod_id):
         'can_review_book': can_participate,
     }
     return render(request, 'pods/pod_detail.html', context)
+
+
+@login_required
+def pod_private_chat_view(request, pod_id, member_id):
+    pod = get_object_or_404(Pod.objects.select_related('leader'), pk=pod_id)
+    membership = get_object_or_404(
+        PodMember.objects.select_related('user'),
+        pod=pod,
+        user_id=member_id,
+    )
+    member = membership.user
+    if member.pk == pod.leader_id or request.user.pk not in (member.pk, pod.leader_id):
+        return HttpResponseForbidden('Only this Pod member and its leader can view this conversation.')
+
+    conversation = PodPrivateMessage.objects.filter(
+        pod=pod,
+        member=member,
+    ).select_related('sender')
+    form = PodPrivateMessageForm(request.POST or None)
+    if request.method == 'POST' and form.is_valid():
+        PodPrivateMessage.objects.create(
+            pod=pod,
+            member=member,
+            sender=request.user,
+            body=form.cleaned_data['body'],
+        )
+        return redirect(
+            'pod_private_chat',
+            pod_id=pod.pk,
+            member_id=member.pk,
+        )
+
+    return render(request, 'pods/private_chat.html', {
+        'pod': pod,
+        'member': member,
+        'messages': conversation,
+        'form': form,
+    })
+
+
+@login_required
+def pod_community_view(request, pod_id):
+    pod = get_object_or_404(Pod, pk=pod_id)
+    if not user_has_pod_access(request.user, pod):
+        return HttpResponseForbidden('You do not have access to this Pod.')
+
+    is_leader = pod.leader_id == request.user.pk
+    is_admin = request.user.is_staff or request.user.is_superuser
+    can_manage = is_leader or is_admin
+    can_participate = user_can_participate_in_pod(request.user, pod)
+    membership = PodMember.objects.filter(pod=pod, user=request.user).first()
+    today = timezone.localdate()
+    current_week = today - timedelta(days=today.weekday())
+    selected_week = current_week
+    week_value = request.GET.get('week', '')
+    if week_value:
+        requested_week = parse_date(week_value)
+        if (
+            not requested_week
+            or requested_week.weekday() != 0
+            or requested_week > current_week
+        ):
+            messages.error(request, 'Choose a past or current Monday for the weekly goal.')
+        else:
+            selected_week = requested_week
+
+    announcement_form = PodAnnouncementForm()
+    prayer_request_form = PodPrayerRequestForm()
+    resource_form = PodResourceForm()
+    weekly_goal_form = PodWeeklyGoalForm(initial={'week_start': selected_week})
+    if request.method == 'POST' and 'publish_announcement' in request.POST:
+        if not can_manage:
+            return HttpResponseForbidden('Only Pod leaders can post announcements.')
+        announcement_form = PodAnnouncementForm(request.POST)
+        if announcement_form.is_valid():
+            announcement = PodAnnouncement.objects.create(
+                pod=pod,
+                author=request.user,
+                **announcement_form.cleaned_data,
+            )
+            community_url = reverse('pod_community', args=[pod.pk])
+            for member in pod.memberships.select_related('user').filter(
+                user__is_active=True,
+                announcement_notifications_enabled=True,
+            ).exclude(user=request.user):
+                notify_user(
+                    member.user,
+                    f'New announcement in {pod.name}',
+                    announcement.title,
+                    community_url,
+                )
+            messages.success(request, 'Your Pod announcement was posted.')
+            return redirect('pod_community', pod_id=pod.pk)
+    elif request.method == 'POST' and 'add_resource' in request.POST:
+        if not can_manage:
+            return HttpResponseForbidden('Only Pod leaders can add learning resources.')
+        resource_form = PodResourceForm(request.POST)
+        if resource_form.is_valid():
+            PodResource.objects.create(
+                pod=pod,
+                created_by=request.user,
+                **resource_form.cleaned_data,
+            )
+            messages.success(request, 'The resource was added to the Pod learning shelf.')
+            return redirect('pod_community', pod_id=pod.pk)
+    elif request.method == 'POST' and 'add_prayer_request' in request.POST:
+        if not can_participate:
+            return HttpResponseForbidden('Only Pod participants can share prayer requests.')
+        prayer_request_form = PodPrayerRequestForm(request.POST)
+        if prayer_request_form.is_valid():
+            prayer_request = PodPrayerRequest.objects.create(
+                pod=pod,
+                author=request.user,
+                **prayer_request_form.cleaned_data,
+            )
+            if prayer_request.visibility == 'pod':
+                for member in pod.memberships.select_related('user').filter(
+                    user__is_active=True,
+                    discussion_notifications_enabled=True,
+                ).exclude(user=request.user):
+                    notify_user(
+                        member.user,
+                        f'Prayer request in {pod.name}',
+                        prayer_request.title,
+                        reverse('pod_community', args=[pod.pk]),
+                    )
+            if pod.leader_id != request.user.pk:
+                notify_user(
+                    pod.leader,
+                    f'Prayer request in {pod.name}',
+                    prayer_request.title,
+                    reverse('pod_community', args=[pod.pk]),
+                )
+            messages.success(request, 'Your prayer request was shared.')
+            return redirect('pod_community', pod_id=pod.pk)
+    elif request.method == 'POST' and 'save_weekly_goal' in request.POST:
+        if not membership and not is_leader:
+            return HttpResponseForbidden('Only Pod members can save a weekly goal.')
+        weekly_goal_form = PodWeeklyGoalForm(request.POST)
+        if weekly_goal_form.is_valid():
+            selected_week = weekly_goal_form.cleaned_data['week_start']
+            PodWeeklyGoal.objects.update_or_create(
+                pod=pod,
+                user=request.user,
+                week_start=selected_week,
+                defaults={
+                    'goal': weekly_goal_form.cleaned_data['goal'],
+                    'reflection': weekly_goal_form.cleaned_data['reflection'],
+                },
+            )
+            messages.success(request, 'Your weekly goal and reflection were saved.')
+            return redirect(
+                f"{reverse('pod_community', args=[pod.pk])}?week={selected_week.isoformat()}"
+            )
+    elif request.method == 'POST' and 'update_prayer_request' in request.POST:
+        prayer_request = get_object_or_404(
+            PodPrayerRequest,
+            pk=request.POST.get('update_prayer_request'),
+            pod=pod,
+        )
+        if prayer_request.author_id != request.user.pk and not is_leader:
+            return HttpResponseForbidden('Only the author or Pod leader can update this prayer request.')
+        status = request.POST.get('status')
+        if status not in dict(PodPrayerRequest.STATUS_CHOICES):
+            messages.error(request, 'Choose a valid prayer request status.')
+        else:
+            prayer_request.status = status
+            prayer_request.save(update_fields=['status', 'updated_at'])
+            messages.success(request, 'The prayer request status was updated.')
+            return redirect('pod_community', pod_id=pod.pk)
+
+    prayer_requests = pod.prayer_requests.filter(
+        Q(visibility='pod')
+        | Q(author=request.user)
+        | Q(pod__leader=request.user)
+    ).select_related('author')
+    my_weekly_goal = (
+        PodWeeklyGoal.objects.filter(
+            pod=pod,
+            user=request.user,
+            week_start=selected_week,
+        ).first()
+        if membership or is_leader else None
+    )
+    if request.method == 'GET':
+        weekly_goal_form = PodWeeklyGoalForm(
+            initial={
+                'week_start': selected_week,
+                'goal': my_weekly_goal.goal if my_weekly_goal else '',
+                'reflection': my_weekly_goal.reflection if my_weekly_goal else '',
+            },
+        )
+    weekly_goals = (
+        pod.weekly_goals.filter(
+            week_start=selected_week,
+            user_id__in=pod.memberships.values_list('user_id', flat=True),
+        ).select_related('user')
+        if is_leader else []
+    )
+    return render(request, 'pods/community.html', {
+        'pod': pod,
+        'is_leader': is_leader,
+        'can_manage': can_manage,
+        'can_participate': can_participate,
+        'announcements': pod.announcements.select_related('author').all(),
+        'announcement_form': announcement_form,
+        'prayer_requests': prayer_requests,
+        'prayer_status_choices': PodPrayerRequest.STATUS_CHOICES,
+        'prayer_request_form': prayer_request_form,
+        'resources': pod.resources.select_related('created_by').all(),
+        'resource_form': resource_form,
+        'selected_week': selected_week,
+        'previous_week': selected_week - timedelta(days=7),
+        'next_week': selected_week + timedelta(days=7),
+        'current_week': current_week,
+        'my_weekly_goal': my_weekly_goal,
+        'weekly_goal_form': weekly_goal_form,
+        'weekly_goals': weekly_goals,
+    })
+
+
+@login_required
+def pod_meeting_detail_view(request, pod_id, meeting_id):
+    pod = get_object_or_404(Pod, pk=pod_id)
+    meeting = get_object_or_404(PodMeeting, pk=meeting_id, pod=pod)
+    if not user_has_pod_access(request.user, pod):
+        return HttpResponseForbidden('You do not have access to this Pod meeting.')
+
+    is_leader = pod.leader_id == request.user.pk
+    is_admin = request.user.is_staff or request.user.is_superuser
+    can_manage = is_leader or is_admin
+    can_participate = user_can_participate_in_pod(request.user, pod)
+    members = list(pod.memberships.select_related('user').order_by('user__username'))
+    attendance_records = {
+        record.user_id: record
+        for record in meeting.attendance_records.select_related('user')
+    }
+    for member in members:
+        member.meeting_attendance = attendance_records.get(member.user_id)
+    initial_present_members = [
+        str(user_id)
+        for user_id, record in attendance_records.items()
+        if record.attended
+    ]
+    follow_up_form = PodMeetingFollowUpForm(
+        request.POST if 'save_follow_up' in request.POST else None,
+        initial={'follow_up_notes': meeting.follow_up_notes},
+    )
+    attendance_form = PodMeetingAttendanceForm(
+        request.POST if 'save_attendance' in request.POST else None,
+        pod=pod,
+        initial={'present_members': initial_present_members},
+    )
+    action_item_form = PodMeetingActionItemForm(
+        request.POST if 'add_action_item' in request.POST else None,
+        pod=pod,
+    )
+    comment_form = PodMeetingCommentForm(
+        request.POST if 'add_meeting_comment' in request.POST else None,
+    )
+
+    if request.method == 'POST' and 'save_follow_up' in request.POST:
+        if not can_manage:
+            return HttpResponseForbidden('Only Pod leaders can edit meeting follow-up notes.')
+        if follow_up_form.is_valid():
+            meeting.follow_up_notes = follow_up_form.cleaned_data['follow_up_notes']
+            meeting.save(update_fields=['follow_up_notes'])
+            messages.success(request, 'Meeting notes were saved.')
+            return redirect('pod_meeting_detail', pod_id=pod.pk, meeting_id=meeting.pk)
+    elif request.method == 'POST' and 'save_attendance' in request.POST:
+        if not can_manage:
+            return HttpResponseForbidden('Only Pod leaders can record meeting attendance.')
+        if attendance_form.is_valid():
+            present_user_ids = {
+                user.pk for user in attendance_form.cleaned_data['present_members']
+            }
+            with transaction.atomic():
+                for membership in members:
+                    PodMeetingAttendance.objects.update_or_create(
+                        meeting=meeting,
+                        user=membership.user,
+                        defaults={
+                            'attended': membership.user_id in present_user_ids,
+                            'marked_by': request.user,
+                        },
+                    )
+            messages.success(request, 'Meeting attendance was saved.')
+            return redirect('pod_meeting_detail', pod_id=pod.pk, meeting_id=meeting.pk)
+    elif request.method == 'POST' and 'add_action_item' in request.POST:
+        if not can_manage:
+            return HttpResponseForbidden('Only Pod leaders can assign meeting follow-up actions.')
+        if action_item_form.is_valid():
+            PodMeetingActionItem.objects.create(
+                meeting=meeting,
+                created_by=request.user,
+                **action_item_form.cleaned_data,
+            )
+            messages.success(request, 'Follow-up action assigned.')
+            return redirect('pod_meeting_detail', pod_id=pod.pk, meeting_id=meeting.pk)
+    elif request.method == 'POST' and 'toggle_action_item' in request.POST:
+        action_item = get_object_or_404(
+            PodMeetingActionItem,
+            pk=request.POST.get('toggle_action_item'),
+            meeting=meeting,
+        )
+        if action_item.assigned_to_id != request.user.pk and not can_manage:
+            return HttpResponseForbidden('Only the assignee or Pod leader can update this action.')
+        action_item.is_complete = not action_item.is_complete
+        action_item.save(update_fields=['is_complete'])
+        return redirect('pod_meeting_detail', pod_id=pod.pk, meeting_id=meeting.pk)
+    elif request.method == 'POST' and 'add_meeting_comment' in request.POST:
+        if not can_participate:
+            return HttpResponseForbidden('Only Pod participants can comment on this meeting.')
+        if comment_form.is_valid():
+            PodMeetingComment.objects.create(
+                meeting=meeting,
+                author=request.user,
+                body=comment_form.cleaned_data['body'],
+            )
+            if meeting.created_by_id != request.user.pk:
+                member = PodMember.objects.filter(
+                    pod=pod,
+                    user=meeting.created_by,
+                    discussion_notifications_enabled=True,
+                ).first()
+                if member:
+                    notify_user(
+                        meeting.created_by,
+                        f'New comment on {meeting.title}',
+                        f'{request.user.get_username()} commented on the meeting.',
+                        reverse('pod_meeting_detail', args=[pod.pk, meeting.pk]),
+                    )
+            messages.success(request, 'Your meeting comment was posted.')
+            return redirect('pod_meeting_detail', pod_id=pod.pk, meeting_id=meeting.pk)
+
+    return render(request, 'pods/meeting_detail.html', {
+        'pod': pod,
+        'meeting': meeting,
+        'is_leader': is_leader,
+        'can_manage': can_manage,
+        'can_participate': can_participate,
+        'members': members,
+        'attendance_records': attendance_records,
+        'follow_up_form': follow_up_form,
+        'attendance_form': attendance_form,
+        'action_item_form': action_item_form,
+        'comment_form': comment_form,
+        'action_items': meeting.action_items.select_related('assigned_to', 'created_by').all(),
+        'meeting_comments': meeting.comments.select_related('author').all(),
+    })
 
 
 @login_required
@@ -722,7 +1278,7 @@ def pod_delete_view(request, pod_id):
         Q(pod=pod) | Q(module__course__pod=pod)
     ).distinct()
     for lesson in pod_lessons:
-        for field in (lesson.audio_file, lesson.pdf_resource):
+        for field in (lesson.audio_file, lesson.pdf_resource, lesson.exercise_resource):
             if field:
                 files[field.name] = field.storage
     for book in pod.reading_books.all():
@@ -737,7 +1293,7 @@ def pod_delete_view(request, pod_id):
 
     for name, storage in files.items():
         lesson_references_file = Lesson.objects.filter(
-            Q(audio_file=name) | Q(pdf_resource=name)
+            Q(audio_file=name) | Q(pdf_resource=name) | Q(exercise_resource=name)
         ).exists()
         book_references_file = PodBook.objects.filter(
             Q(document=name) | Q(reader_pdf=name)

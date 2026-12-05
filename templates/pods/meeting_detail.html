@@ -1,0 +1,117 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ meeting.title }} | {{ pod.name }}{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-4xl space-y-6">
+    <header>
+        <a href="{% url 'pod_detail' pod.id %}#pod-meetings" class="text-sm font-semibold text-indigo-700 hover:underline">&larr; {{ pod.name }} meetings</a>
+        <h1 class="mt-2 text-3xl font-bold text-indigo-950">{{ meeting.title }}</h1>
+        <p class="mt-1 text-sm text-gray-600">{{ meeting.scheduled_at|date:"M d, Y g:i A" }} · Scheduled by {{ meeting.created_by.get_full_name|default:meeting.created_by.username }}</p>
+        {% if meeting.details %}<p class="mt-3 whitespace-pre-wrap rounded-lg bg-indigo-50 p-4 text-sm text-gray-800">{{ meeting.details }}</p>{% endif %}
+        {% if meeting.meeting_url %}<a href="{{ meeting.meeting_url }}" target="_blank" rel="noopener noreferrer" class="mt-3 inline-block font-semibold text-indigo-700 hover:underline">Join meeting</a>{% endif %}
+    </header>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+        <h2 class="text-xl font-bold text-indigo-950">Meeting notes and follow-up</h2>
+        {% if can_manage %}
+        <form method="post" class="mt-3 space-y-3">
+            {% csrf_token %}
+            <input type="hidden" name="save_follow_up" value="1">
+            <label for="{{ follow_up_form.follow_up_notes.id_for_label }}" class="block text-sm font-semibold text-gray-700">Notes and decisions</label>
+            {{ follow_up_form.follow_up_notes }}
+            {{ follow_up_form.follow_up_notes.errors }}
+            <button type="submit" class="rounded-lg bg-indigo-800 px-4 py-2 font-semibold text-white hover:bg-indigo-900">Save meeting notes</button>
+        </form>
+        {% elif meeting.follow_up_notes %}
+        <p class="mt-3 whitespace-pre-wrap text-sm text-gray-700">{{ meeting.follow_up_notes }}</p>
+        {% else %}
+        <p class="mt-2 text-sm text-gray-500">The leader has not added meeting notes yet.</p>
+        {% endif %}
+    </section>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+        <h2 class="text-xl font-bold text-indigo-950">Attendance</h2>
+        {% if can_manage %}
+        <form method="post" class="mt-3 space-y-3">
+            {% csrf_token %}
+            <input type="hidden" name="save_attendance" value="1">
+            <p class="text-sm text-gray-600">Select everyone who attended. Unselected members are recorded as absent.</p>
+            {{ attendance_form.present_members }}
+            {{ attendance_form.present_members.errors }}
+            <button type="submit" class="rounded-lg bg-indigo-800 px-4 py-2 font-semibold text-white hover:bg-indigo-900">Save attendance</button>
+        </form>
+        {% else %}
+        <ul class="mt-3 grid gap-2 sm:grid-cols-2">
+            {% for member in members %}
+            <li class="rounded-lg px-3 py-2 text-sm {% if member.meeting_attendance and member.meeting_attendance.attended %}bg-emerald-50 text-emerald-800{% else %}bg-gray-50 text-gray-700{% endif %}">
+                {{ member.user.get_full_name|default:member.user.username }} —
+                {% if member.meeting_attendance %}
+                    {% if member.meeting_attendance.attended %}Present{% else %}Absent{% endif %}
+                {% else %}Not recorded{% endif %}
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+    </section>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+        <h2 class="text-xl font-bold text-indigo-950">Follow-up actions</h2>
+        <div class="mt-3 space-y-2">
+            {% for item in action_items %}
+            <article class="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+                <div>
+                    <p class="{% if item.is_complete %}text-gray-500 line-through{% else %}font-semibold text-gray-900{% endif %}">{{ item.title }}</p>
+                    <p class="mt-1 text-xs text-gray-500">Assigned to {{ item.assigned_to.get_full_name|default:item.assigned_to.username }}{% if item.due_date %} · Due {{ item.due_date|date:"M d, Y" }}{% endif %}</p>
+                </div>
+                {% if can_manage or item.assigned_to_id == user.id %}
+                <form method="post">
+                    {% csrf_token %}
+                    <button name="toggle_action_item" value="{{ item.id }}" class="rounded border px-3 py-1.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">{% if item.is_complete %}Reopen{% else %}Mark complete{% endif %}</button>
+                </form>
+                {% endif %}
+            </article>
+            {% empty %}
+            <p class="text-sm text-gray-500">No follow-up actions have been assigned.</p>
+            {% endfor %}
+        </div>
+        {% if can_manage %}
+        <form method="post" class="mt-4 space-y-3 border-t pt-4">
+            {% csrf_token %}
+            <input type="hidden" name="add_action_item" value="1">
+            <h3 class="font-semibold text-indigo-900">Assign a follow-up action</h3>
+            {{ action_item_form.as_p }}
+            <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white hover:bg-emerald-800">Assign action</button>
+        </form>
+        {% endif %}
+    </section>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+        <h2 class="text-xl font-bold text-indigo-950">Meeting discussion</h2>
+        <p class="mt-1 text-sm text-gray-600">Comments are visible to the Pod.</p>
+        <div class="mt-4 space-y-3">
+            {% for comment in meeting_comments %}
+            <article class="rounded-lg bg-gray-50 p-4">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                    <p class="font-semibold text-indigo-900">{{ comment.author.get_full_name|default:comment.author.username }}</p>
+                    <time class="text-xs text-gray-500">{{ comment.created_at|date:"M d, Y g:i A" }}</time>
+                </div>
+                <p class="mt-2 whitespace-pre-wrap text-sm text-gray-700">{{ comment.body }}</p>
+            </article>
+            {% empty %}
+            <p class="text-sm text-gray-500">No comments yet.</p>
+            {% endfor %}
+        </div>
+        {% if can_participate %}
+        <form method="post" class="mt-4 space-y-3">
+            {% csrf_token %}
+            <input type="hidden" name="add_meeting_comment" value="1">
+            {{ comment_form.as_p }}
+            <button type="submit" class="rounded-lg bg-indigo-800 px-4 py-2 font-semibold text-white hover:bg-indigo-900">Post comment</button>
+        </form>
+        {% elif is_leader %}
+        <p class="mt-4 text-sm text-gray-500">Join this Pod as a member to post comments.</p>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

@@ -20,15 +20,15 @@ class SignupRoleTests(TestCase):
         self.assertContains(response, "Our Commitment to You")
         self.assertContains(response, "Ocheni Josiah O.")
 
-    def test_signup_always_creates_mentee_even_if_role_is_submitted(self):
+    def test_signup_can_create_mentor_account(self):
         response = self.client.post(
             reverse("signup"),
             {
-                "username": "new-mentee",
-                "email": "new-mentee@example.com",
+                "username": "new-mentor",
+                "email": "new-mentor@example.com",
+                "role": "mentor",
                 "password1": "Strong-password-123!",
                 "password2": "Strong-password-123!",
-                "role": "admin",
             },
             secure=True,
         )
@@ -38,14 +38,29 @@ class SignupRoleTests(TestCase):
             reverse("verification_email_sent"),
             fetch_redirect_response=False,
         )
-        user = CustomUser.objects.get(username="new-mentee")
-        self.assertEqual(user.role, "mentee")
+        user = CustomUser.objects.get(username="new-mentor")
+        self.assertEqual(user.role, "mentor")
         self.assertFalse(user.is_staff)
         self.assertFalse(user.is_superuser)
         self.assertFalse(user.is_active)
         self.assertNotIn("_auth_user_id", self.client.session)
         self.assertEqual(len(mail.outbox), 1)
-        self.assertEqual(mail.outbox[0].to, ["new-mentee@example.com"])
+        self.assertEqual(mail.outbox[0].to, ["new-mentor@example.com"])
+        verification_url = next(
+            line for line in mail.outbox[0].body.splitlines()
+            if "/accounts/verify/" in line
+        )
+        self.client.get(verification_url, secure=True)
+        login_response = self.client.post(
+            reverse("login"),
+            {
+                "username": "new-mentor",
+                "password": "Strong-password-123!",
+            },
+            secure=True,
+        )
+        self.assertEqual(login_response.status_code, 302)
+        self.assertEqual(self.client.session["_auth_user_id"], str(user.pk))
 
     def test_verification_link_activates_account_once(self):
         self.client.post(
@@ -67,6 +82,7 @@ class SignupRoleTests(TestCase):
 
         self.assertRedirects(response, reverse("login"), fetch_redirect_response=False)
         user = CustomUser.objects.get(username="verify-me")
+        self.assertEqual(user.role, "mentee")
         self.assertTrue(user.is_active)
         self.assertNotIn("_auth_user_id", self.client.session)
         self.assertTrue(
@@ -96,11 +112,29 @@ class SignupRoleTests(TestCase):
         user.refresh_from_db()
         self.assertFalse(user.is_active)
 
-    def test_signup_page_does_not_show_role_selection(self):
+    def test_signup_page_allows_mentor_or_mentee_selection(self):
         response = self.client.get(reverse("signup"), secure=True)
 
         self.assertEqual(response.status_code, 200)
-        self.assertNotContains(response, 'name="role"')
+        self.assertContains(response, 'name="role"')
+        self.assertContains(response, 'Mentor')
+        self.assertContains(response, 'Mentee')
+
+    def test_signup_rejects_admin_role(self):
+        response = self.client.post(
+            reverse("signup"),
+            {
+                "username": "attempted-admin",
+                "email": "attempted-admin@example.com",
+                "role": "admin",
+                "password1": "Strong-password-123!",
+                "password2": "Strong-password-123!",
+            },
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(CustomUser.objects.filter(username="attempted-admin").exists())
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')

@@ -203,19 +203,22 @@ DEEPSEEK_BASE_URL = os.getenv(
 DEEPSEEK_TIMEOUT = int(os.getenv('DEEPSEEK_TIMEOUT', '90'))
 
 
-# Use the console backend locally; configure SMTP through environment variables
-# for account verification, password reset, and Pod meeting email delivery.
+# Use the console backend during local development; production defaults to Gmail
+# SMTP and requires credentials from environment variables.
+EMAIL_HOST = os.getenv('EMAIL_HOST', 'smtp.gmail.com' if not DEBUG else '')
 EMAIL_BACKEND = os.getenv(
     'EMAIL_BACKEND',
     (
         'django.core.mail.backends.smtp.EmailBackend'
-        if os.getenv('EMAIL_HOST')
+        if EMAIL_HOST or not DEBUG
         else 'django.core.mail.backends.console.EmailBackend'
     ),
 )
-EMAIL_HOST = os.getenv('EMAIL_HOST', '')
 EMAIL_PORT = int(os.getenv('EMAIL_PORT', '587'))
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'true').lower() in {'1', 'true', 'yes'}
-DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'webmaster@localhost')
+DEFAULT_FROM_EMAIL = os.getenv(
+    'DEFAULT_FROM_EMAIL',
+    EMAIL_HOST_USER or 'webmaster@localhost',
+)

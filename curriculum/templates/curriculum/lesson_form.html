@@ -79,6 +79,11 @@
                 {{ form.pdf_resource }}
                 <p class="mt-1 text-xs text-gray-500">If you upload a Word lesson, its converted PDF is used here automatically.</p>
             </div>
+            <div>
+                <label for="{{ form.exercise_resource.id_for_label }}" class="block text-sm font-semibold text-gray-700 mb-1">Exercise Worksheet (optional PDF)</label>
+                {{ form.exercise_resource }}
+                <p class="mt-1 text-xs text-gray-500">A separate downloadable worksheet learners can use alongside the interactive exercise.</p>
+            </div>
         </div>
 
         <div>
@@ -86,11 +91,17 @@
             {{ form.discussion_questions }}
         </div>
 
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
                 <label for="{{ form.module.id_for_label }}" class="block text-sm font-semibold text-gray-700 mb-1">Course module (optional)</label>
                 {{ form.module }}
                 {{ form.module.errors }}
+            </div>
+            <div>
+                <label for="{{ form.pod.id_for_label }}" class="block text-sm font-semibold text-gray-700 mb-1">Pod (optional)</label>
+                {{ form.pod }}
+                <p class="mt-1 text-xs text-gray-500">{{ form.pod.help_text }}</p>
+                {{ form.pod.errors }}
             </div>
             <div>
                 <label for="{{ form.order.id_for_label }}" class="block text-sm font-semibold text-gray-700 mb-1">Lesson order</label>

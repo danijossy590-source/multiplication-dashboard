@@ -26,6 +26,7 @@ class LessonForm(forms.ModelForm):
             'discussion_questions',
             'audio_file',
             'pdf_resource',
+            'exercise_resource',
             'is_master_template',
         ]
         widgets = {
@@ -45,6 +46,12 @@ class LessonForm(forms.ModelForm):
             required=False,
             help_text='Optionally place this lesson in a course module.',
         )
+        self.fields['pod'] = forms.ModelChoiceField(
+            queryset=Pod.objects.none(),
+            required=False,
+            label='Pod (optional)',
+            help_text='Choose a Pod for a standalone lesson, or leave blank for the master curriculum.',
+        )
         self.fields['order'] = forms.IntegerField(min_value=0, required=False, initial=0)
         if user:
             modules = Module.objects.select_related('course')
@@ -56,6 +63,12 @@ class LessonForm(forms.ModelForm):
             if self.instance.pk and self.instance.module_id:
                 modules = modules | Module.objects.filter(pk=self.instance.module_id)
             self.fields['module'].queryset = modules.order_by('course__title', 'order')
+            pods = Pod.objects.all() if user.is_staff or user.is_superuser else Pod.objects.filter(leader=user)
+            if self.instance.pk and self.instance.pod_id:
+                pods = pods | Pod.objects.filter(pk=self.instance.pod_id)
+            self.fields['pod'].queryset = pods.order_by('name')
+        if self.instance.pk:
+            self.fields['pod'].initial = self.instance.pod_id
 
     def clean_audio_file(self):
         audio_file = self.cleaned_data.get('audio_file')
@@ -77,6 +90,19 @@ class LessonForm(forms.ModelForm):
             raise forms.ValidationError('Only PDF files are allowed for the resource.')
         return pdf_resource
 
+    def clean_exercise_resource(self):
+        exercise_resource = self.cleaned_data.get('exercise_resource')
+        if not exercise_resource or not self.files.get(self.add_prefix('exercise_resource')):
+            return exercise_resource
+        if exercise_resource.size > self.MAX_FILE_SIZE:
+            raise forms.ValidationError('Exercise worksheet must be 10MB or smaller.')
+        if (
+            exercise_resource.content_type != 'application/pdf'
+            and not exercise_resource.name.lower().endswith('.pdf')
+        ):
+            raise forms.ValidationError('Only PDF files are allowed for the exercise worksheet.')
+        return exercise_resource
+
     def clean_word_document(self):
         word_document = self.cleaned_data.get('word_document')
         if not word_document:
@@ -91,11 +117,15 @@ class LessonForm(forms.ModelForm):
         cleaned_data = super().clean()
         word_document = cleaned_data.get('word_document')
         content = cleaned_data.get('content')
+        module = cleaned_data.get('module')
+        pod = cleaned_data.get('pod')
 
         if word_document and self.files.get(self.add_prefix('pdf_resource')):
             self.add_error('pdf_resource', 'Upload either a Word lesson document or a PDF resource, not both.')
         if not word_document and not content:
             self.add_error('content', 'Enter lesson content or upload a Word lesson document.')
+        if module and pod and module.course.pod_id != pod.pk:
+            self.add_error('pod', 'Choose the Pod that owns the selected course module.')
         return cleaned_data
 
 
@@ -244,4 +274,19 @@ class QuizQuestionForm(forms.Form):
     correct_choice = forms.ChoiceField(
         choices=[('1', 'Answer 1'), ('2', 'Answer 2'), ('3', 'Answer 3'), ('4', 'Answer 4')],
         widget=forms.RadioSelect,
+    )
+
+
+class LessonExerciseSettingsForm(forms.Form):
+    title = forms.CharField(max_length=200)
+    passing_score = forms.IntegerField(min_value=1, max_value=100, initial=70)
+
+
+class LessonCommentForm(forms.Form):
+    body = forms.CharField(
+        max_length=3000,
+        widget=forms.Textarea(attrs={
+            'rows': 3,
+            'placeholder': 'Share a comment or question about this lesson...',
+        }),
     )

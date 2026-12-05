@@ -1,3 +1,4 @@
+import logging
 import smtplib
 
 from django.shortcuts import render, redirect, get_object_or_404
@@ -18,6 +19,8 @@ from curriculum.models import Lesson
 from growth.models import Assignment, Reflection
 from community.models import ContentReport
 from config.confirmations import render_confirmation
+
+logger = logging.getLogger(__name__)
 
 
 class RoleBasedLoginView(LoginView):
@@ -139,6 +142,7 @@ def register_view(request):
                     fail_silently=False,
                 )
             except (smtplib.SMTPException, OSError):
+                logger.exception('Could not send account verification email.')
                 user.delete()
                 messages.error(
                     request,

@@ -1,0 +1,41 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ exercise.title }} | Multiply{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-3xl space-y-6">
+    <header class="rounded-xl bg-emerald-950 p-6 text-white">
+        <a href="{% url 'lesson_detail' lesson.id %}" class="text-sm text-emerald-200 hover:underline">&larr; {{ lesson.title }}</a>
+        <h1 class="mt-4 text-3xl font-bold">{{ exercise.title }}</h1>
+        <p class="mt-2 text-emerald-100">Pass mark: {{ exercise.passing_score }}%</p>
+    </header>
+
+    {% if latest_attempt %}
+    <p class="rounded-lg {% if latest_attempt.passed %}bg-emerald-100 text-emerald-900{% else %}bg-amber-100 text-amber-900{% endif %} p-4">
+        Previous attempt: {{ latest_attempt.score }}% — {% if latest_attempt.passed %}passed{% else %}not passed; you can try again{% endif %}.
+    </p>
+    {% endif %}
+
+    {% if questions %}
+    <form method="post" class="space-y-5">
+        {% csrf_token %}
+        {% for question in questions %}
+        <fieldset class="rounded-xl bg-white p-5 shadow-sm">
+            <legend class="font-bold text-gray-900">{{ forloop.counter }}. {{ question.prompt }}</legend>
+            <div class="mt-3 space-y-2">
+                {% for choice in question.choices.all %}
+                <label class="flex cursor-pointer items-start gap-3 rounded border p-3 hover:bg-emerald-50">
+                    <input required type="radio" name="question_{{ question.id }}" value="{{ choice.id }}" class="mt-1">
+                    <span>{{ choice.text }}</span>
+                </label>
+                {% endfor %}
+            </div>
+        </fieldset>
+        {% endfor %}
+        <button type="submit" class="rounded-lg bg-emerald-800 px-5 py-3 font-semibold text-white hover:bg-emerald-900">Submit exercise</button>
+    </form>
+    {% else %}
+    <p class="rounded-lg bg-amber-50 p-4 text-amber-900">This exercise has no questions yet. Please let your lesson leader know.</p>
+    {% endif %}
+</div>
+{% endblock %}

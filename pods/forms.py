@@ -1,5 +1,8 @@
+from datetime import timedelta
+
 from django import forms
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from .models import Pod, PodMember
 
 User = get_user_model()
@@ -76,6 +79,202 @@ class PodMessageForm(forms.Form):
             'placeholder': 'Write a message to your Pod...',
         }),
     )
+
+
+class PodPrivateMessageForm(forms.Form):
+    body = forms.CharField(
+        max_length=2000,
+        widget=forms.Textarea(attrs={
+            'class': 'w-full rounded-lg border p-3',
+            'rows': 3,
+            'placeholder': 'Write a private message to your Pod leader...',
+        }),
+    )
+
+
+class PodDailyCheckInForm(forms.Form):
+    date = forms.DateField(
+        widget=forms.DateInput(attrs={
+            'type': 'date',
+            'class': 'rounded-lg border border-gray-300 p-2.5',
+        }),
+    )
+    prayer_hours = forms.IntegerField(
+        min_value=0,
+        max_value=24,
+        required=False,
+        initial=0,
+        label='Prayer hours',
+    )
+    prayer_minutes = forms.IntegerField(
+        min_value=0,
+        max_value=59,
+        required=False,
+        initial=0,
+        label='Additional prayer minutes',
+    )
+    devotional_notes = forms.CharField(
+        max_length=5000,
+        required=False,
+        widget=forms.Textarea(attrs={
+            'rows': 4,
+            'placeholder': 'Share your devotional reading or study notes for this day...',
+        }),
+    )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        prayer_hours = cleaned_data.get('prayer_hours')
+        prayer_minutes = cleaned_data.get('prayer_minutes')
+        devotional_notes = cleaned_data.get('devotional_notes', '').strip()
+        checkin_date = cleaned_data.get('date')
+
+        if prayer_hours is not None and prayer_minutes is not None:
+            if prayer_hours == 24 and prayer_minutes:
+                self.add_error('prayer_minutes', 'Prayer time cannot exceed 24 hours.')
+        if checkin_date and checkin_date > timezone.localdate():
+            self.add_error('date', 'You cannot submit a check-in for a future date.')
+        if (
+            prayer_hours in (None, 0)
+            and prayer_minutes in (None, 0)
+            and not devotional_notes
+        ):
+            raise forms.ValidationError(
+                'Enter your prayer time or devotional notes before saving.'
+            )
+        return cleaned_data
+
+
+class PodAnnouncementForm(forms.Form):
+    title = forms.CharField(max_length=200)
+    body = forms.CharField(
+        max_length=5000,
+        widget=forms.Textarea(attrs={'rows': 4}),
+    )
+    is_pinned = forms.BooleanField(required=False)
+
+
+class PodPrayerRequestForm(forms.Form):
+    title = forms.CharField(max_length=200)
+    body = forms.CharField(
+        max_length=3000,
+        widget=forms.Textarea(attrs={
+            'rows': 4,
+            'placeholder': 'Share only what you are comfortable sharing.',
+        }),
+    )
+    visibility = forms.ChoiceField(
+        choices=[
+            ('pod', 'Share with the whole Pod'),
+            ('leader', 'Only me and the Pod leader'),
+        ],
+        initial='pod',
+    )
+
+
+class PodWeeklyGoalForm(forms.Form):
+    week_start = forms.DateField(
+        widget=forms.DateInput(attrs={'type': 'date'}),
+    )
+    goal = forms.CharField(
+        max_length=2000,
+        widget=forms.Textarea(attrs={'rows': 3}),
+    )
+    reflection = forms.CharField(
+        max_length=3000,
+        required=False,
+        widget=forms.Textarea(attrs={'rows': 3}),
+    )
+
+    def clean_week_start(self):
+        week_start = self.cleaned_data['week_start']
+        today = timezone.localdate()
+        current_week_start = today - timedelta(days=today.weekday())
+        if week_start.weekday() != 0:
+            raise forms.ValidationError('Choose the Monday that starts the week.')
+        if week_start > current_week_start:
+            raise forms.ValidationError('You cannot submit a goal for a future week.')
+        return week_start
+
+
+class PodResourceForm(forms.Form):
+    title = forms.CharField(max_length=200)
+    resource_type = forms.ChoiceField(choices=[('link', 'Link'), ('note', 'Study note')])
+    url = forms.URLField(required=False)
+    notes = forms.CharField(
+        max_length=5000,
+        required=False,
+        widget=forms.Textarea(attrs={'rows': 4}),
+    )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if cleaned_data.get('resource_type') == 'link' and not cleaned_data.get('url'):
+            self.add_error('url', 'Enter a URL for a link resource.')
+        if cleaned_data.get('resource_type') == 'note' and not cleaned_data.get('notes'):
+            self.add_error('notes', 'Enter the study note.')
+        return cleaned_data
+
+
+class PodMeetingFollowUpForm(forms.Form):
+    follow_up_notes = forms.CharField(
+        max_length=5000,
+        required=False,
+        widget=forms.Textarea(attrs={'rows': 4}),
+    )
+
+
+class PodMeetingActionItemForm(forms.Form):
+    title = forms.CharField(max_length=200)
+    assigned_to = forms.ModelChoiceField(queryset=User.objects.none())
+    due_date = forms.DateField(
+        required=False,
+        widget=forms.DateInput(attrs={'type': 'date'}),
+    )
+
+    def __init__(self, *args, pod, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['assigned_to'].queryset = User.objects.filter(
+            pod_memberships__pod=pod,
+            is_active=True,
+        ).order_by('username')
+
+
+class PodMeetingAttendanceForm(forms.Form):
+    present_members = forms.ModelMultipleChoiceField(
+        queryset=User.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+    )
+
+    def __init__(self, *args, pod, initial=None, **kwargs):
+        super().__init__(*args, initial=initial, **kwargs)
+        self.fields['present_members'].queryset = User.objects.filter(
+            pod_memberships__pod=pod,
+            is_active=True,
+        ).order_by('username')
+
+
+class PodMeetingCommentForm(forms.Form):
+    body = forms.CharField(
+        max_length=3000,
+        widget=forms.Textarea(attrs={
+            'rows': 3,
+            'placeholder': 'Share a comment with the Pod...',
+        }),
+    )
+
+
+class PodNotificationPreferencesForm(forms.ModelForm):
+    class Meta:
+        model = PodMember
+        fields = [
+            'meeting_reminders_enabled',
+            'lesson_notifications_enabled',
+            'checkin_reminders_enabled',
+            'announcement_notifications_enabled',
+            'discussion_notifications_enabled',
+        ]
 
 
 class PodMeetingForm(forms.Form):
