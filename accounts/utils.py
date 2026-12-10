@@ -1,9 +1,28 @@
+import uuid
 from django.contrib.auth import get_user_model
+from django.utils.text import slugify
 from pods.models import Pod
 from growth.models import Reflection
 from .models import Mentorship, Notification
 
 User = get_user_model()
+
+
+def normalize_call_url(raw_url):
+    """Trim whitespace and prepend https:// when a conference link omits a scheme."""
+    value = (raw_url or '').strip()
+    if not value:
+        return ''
+    if '://' not in value:
+        return f'https://{value}'
+    return value
+
+
+def generate_conference_room_url(title='conference'):
+    """Generate a unique, ready-to-join Jitsi Meet room URL for instant calls."""
+    slug = slugify(title)[:40] or 'conference'
+    suffix = uuid.uuid4().hex[:8]
+    return f'https://meet.jit.si/camp-of-gilgal-{slug}-{suffix}'
 
 
 def notify_user(user, title, message, related_url=''):

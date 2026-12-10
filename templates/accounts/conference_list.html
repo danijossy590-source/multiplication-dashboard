@@ -1,0 +1,102 @@
+{% extends 'base.html' %}
+
+{% block title %}Conferences & Live Calls | Multiply{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-5xl space-y-8">
+    <header class="relative isolate overflow-hidden rounded-[1.75rem] bg-gradient-to-br from-slate-950 via-indigo-950 to-indigo-800 p-6 text-white shadow-xl sm:p-8">
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+                <p class="text-xs font-bold uppercase tracking-widest text-indigo-300">Platform gatherings</p>
+                <h1 class="mt-2 text-2xl font-extrabold tracking-tight sm:text-3xl">Conferences &amp; Live Calls</h1>
+                <p class="mt-2 max-w-2xl text-sm text-slate-300">Join upcoming Camp of Gilgal conferences and access live call links announced across the platform.</p>
+            </div>
+            {% if can_manage_conferences %}
+            <a href="{% url 'conference_create' %}" class="inline-flex items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-indigo-950 shadow-sm hover:bg-indigo-50">
+                <svg class="h-4 w-4" aria-hidden="true"><use href="#icon-plus"></use></svg>Announce conference
+            </a>
+            {% endif %}
+        </div>
+    </header>
+
+    <section class="space-y-4">
+        <h2 class="text-xl font-bold text-slate-950">Active &amp; Upcoming Conferences</h2>
+        {% if active_conferences %}
+            <div class="space-y-4">
+                {% for conference in active_conferences %}
+                <article class="site-card border-l-4 border-l-emerald-600 p-5 sm:p-6">
+                    <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                        <div class="space-y-2">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold uppercase tracking-wide text-emerald-800">Active</span>
+                                <span class="text-sm font-semibold text-indigo-800">{{ conference.scheduled_at|date:"M d, Y g:i A" }} UTC</span>
+                            </div>
+                            <h3 class="text-xl font-bold text-slate-950">{{ conference.title }}</h3>
+                            {% if conference.summary %}
+                                <p class="whitespace-pre-wrap text-sm leading-6 text-slate-700">{{ conference.summary }}</p>
+                            {% endif %}
+                            {% if conference.created_by %}
+                                <p class="text-xs text-slate-500">Announced by {{ conference.created_by.get_full_name|default:conference.created_by.username }}</p>
+                            {% endif %}
+                        </div>
+
+                        <div class="flex shrink-0 flex-wrap items-center gap-2">
+                            {% if conference.call_url %}
+                                <a href="{{ conference.call_url }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-700">
+                                    Join conference call &rarr;
+                                </a>
+                            {% else %}
+                                <span class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">Call link not added yet</span>
+                            {% endif %}
+                            {% if can_manage_conferences %}
+                                <a href="{% url 'conference_edit' conference.id %}" class="rounded-xl border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-50">
+                                    Edit / Link
+                                </a>
+                                <form method="post" action="{% url 'conference_delete' conference.id %}" data-confirm-delete data-confirm-title="Delete {{ conference.title }}?" data-confirm-message="This removes the conference announcement and its call link from the platform." data-confirm-label="Delete conference">
+                                    {% csrf_token %}
+                                    <button type="submit" class="rounded-xl border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50">Delete</button>
+                                </form>
+                            {% endif %}
+                        </div>
+                    </div>
+                </article>
+                {% endfor %}
+            </div>
+        {% else %}
+            <div class="site-card border-dashed p-8 text-center text-slate-500">
+                <p class="font-semibold text-slate-700">No active conferences are scheduled right now.</p>
+                {% if can_manage_conferences %}
+                    <p class="mt-1 text-sm">Click <strong>Announce conference</strong> above to publish a conference and share a call link with everyone.</p>
+                {% endif %}
+            </div>
+        {% endif %}
+    </section>
+
+    {% if past_conferences %}
+    <section class="space-y-4">
+        <h2 class="text-lg font-bold text-slate-700">Archived / Inactive Conferences</h2>
+        <div class="space-y-3">
+            {% for conference in past_conferences %}
+            <article class="site-card bg-slate-50 p-4 sm:p-5">
+                <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                        <h3 class="font-bold text-slate-800">{{ conference.title }}</h3>
+                        <p class="text-xs text-slate-500">{{ conference.scheduled_at|date:"M d, Y g:i A" }} UTC</p>
+                    </div>
+                    {% if can_manage_conferences %}
+                    <div class="flex items-center gap-2">
+                        <a href="{% url 'conference_edit' conference.id %}" class="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-50">Edit</a>
+                        <form method="post" action="{% url 'conference_delete' conference.id %}" data-confirm-delete data-confirm-title="Delete {{ conference.title }}?" data-confirm-message="This removes the archived conference announcement permanently." data-confirm-label="Delete conference">
+                            {% csrf_token %}
+                            <button type="submit" class="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50">Delete</button>
+                        </form>
+                    </div>
+                    {% endif %}
+                </div>
+            </article>
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
+</div>
+{% endblock %}

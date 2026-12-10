@@ -1,0 +1,95 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ title }} | Multiply{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-2xl">
+    <div class="site-card p-6 sm:p-8">
+        <div class="border-b border-slate-100 pb-4 mb-6">
+            <p class="eyebrow">Platform announcement</p>
+            <h1 class="mt-1 text-2xl font-bold text-slate-950">{{ title }}</h1>
+            <p class="mt-1 text-sm text-slate-600">Publish a conference banner and live call link visible across the platform.</p>
+        </div>
+
+        <form method="post" class="space-y-4">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{{ form.non_field_errors }}</div>
+            {% endif %}
+
+            <div>
+                <label for="{{ form.title.id_for_label }}">Conference title</label>
+                {{ form.title }}
+                {{ form.title.errors }}
+            </div>
+
+            <div>
+                <label for="{{ form.scheduled_at.id_for_label }}">{{ form.scheduled_at.label }}</label>
+                {{ form.scheduled_at }}
+                {{ form.scheduled_at.errors }}
+            </div>
+
+            <div>
+                <label for="{{ form.summary.id_for_label }}">Details / announcement message</label>
+                {{ form.summary }}
+                {{ form.summary.errors }}
+            </div>
+
+            <div>
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label for="{{ form.call_url.id_for_label }}" class="!mb-0">{{ form.call_url.label }}</label>
+                    <button type="button" id="generate-conference-room-btn" class="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100">
+                        Generate instant Jitsi room
+                    </button>
+                </div>
+                {{ form.call_url }}
+                {% if form.call_url.help_text %}
+                    <p class="mt-1 text-xs text-slate-500">{{ form.call_url.help_text }}</p>
+                {% endif %}
+                {{ form.call_url.errors }}
+            </div>
+
+            <div class="space-y-2 rounded-xl bg-slate-50 p-4">
+                <label class="flex items-center gap-2.5 !mb-0 !font-medium !text-slate-800 cursor-pointer">
+                    {{ form.generate_instant_link }}
+                    <span>{{ form.generate_instant_link.label }}</span>
+                </label>
+                <label class="flex items-center gap-2.5 !mb-0 !font-medium !text-slate-800 cursor-pointer">
+                    {{ form.is_active }}
+                    <span>Show as active conference across the platform</span>
+                </label>
+                <label class="flex items-center gap-2.5 !mb-0 !font-medium !text-slate-800 cursor-pointer">
+                    {{ form.notify_all_users }}
+                    <span>{{ form.notify_all_users.label }}</span>
+                </label>
+            </div>
+
+            <div class="flex flex-wrap justify-end gap-3 border-t border-slate-100 pt-4">
+                <a href="{% url 'conference_list' %}" class="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</a>
+                <button type="submit" class="rounded-xl bg-indigo-800 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-900">
+                    {{ submit_label }}
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+    (() => {
+        const btn = document.getElementById('generate-conference-room-btn');
+        const urlInput = document.getElementById('{{ form.call_url.id_for_label }}');
+        const titleInput = document.getElementById('{{ form.title.id_for_label }}');
+        if (!btn || !urlInput) return;
+        btn.addEventListener('click', () => {
+            const raw = (titleInput && titleInput.value ? titleInput.value : 'conference')
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-|-$/g, '')
+                .slice(0, 36) || 'conference';
+            const rand = Math.random().toString(36).slice(2, 10);
+            urlInput.value = `https://meet.jit.si/camp-of-gilgal-${raw}-${rand}`;
+            urlInput.focus();
+        });
+    })();
+</script>
+{% endblock %}

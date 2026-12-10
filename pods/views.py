@@ -536,8 +536,12 @@ def pod_detail_view(request, pod_id):
             meeting = PodMeeting.objects.create(
                 pod=pod,
                 created_by=request.user,
-                **meeting_form.cleaned_data,
+                title=meeting_form.cleaned_data['title'],
+                details=meeting_form.cleaned_data['details'],
+                scheduled_at=meeting_form.cleaned_data['scheduled_at'],
+                meeting_url=meeting_form.cleaned_data['meeting_url'],
             )
+            _notify_pod_meeting(meeting, request.user)
             recipient_emails = set(
                 pod.memberships.filter(user__is_active=True)
                 .exclude(user__email='')
@@ -579,6 +583,7 @@ def pod_detail_view(request, pod_id):
                 return redirect('pod_detail', pod_id=pod.id)
             messages.success(request, "Pod meeting scheduled.")
             return redirect('pod_detail', pod_id=pod.id)
+        messages.error(request, 'Please correct the errors in the meeting form.')
 
     can_view_daily_checkins = (
         pod.daily_checkins_enabled
@@ -786,7 +791,10 @@ def pod_community_view(request, pod_id):
             announcement = PodAnnouncement.objects.create(
                 pod=pod,
                 author=request.user,
-                **announcement_form.cleaned_data,
+                title=announcement_form.cleaned_data['title'],
+                body=announcement_form.cleaned_data['body'],
+                call_url=announcement_form.cleaned_data['call_url'],
+                is_pinned=announcement_form.cleaned_data['is_pinned'],
             )
             community_url = reverse('pod_community', args=[pod.pk])
             for member in pod.memberships.select_related('user').filter(
@@ -801,6 +809,7 @@ def pod_community_view(request, pod_id):
                 )
             messages.success(request, 'Your Pod announcement was posted.')
             return redirect('pod_community', pod_id=pod.pk)
+        messages.error(request, 'Please correct the errors in the announcement form.')
     elif request.method == 'POST' and 'add_resource' in request.POST:
         if not can_manage:
             return HttpResponseForbidden('Only Pod leaders can add learning resources.')
@@ -929,6 +938,35 @@ def pod_community_view(request, pod_id):
     })
 
 
+def _notify_pod_meeting(meeting, actor, title_prefix='New Pod meeting'):
+    """Notify active Pod members, leader, and mentors about a scheduled or updated Pod meeting."""
+    pod = meeting.pod
+    meeting_url = reverse('pod_meeting_detail', args=[pod.pk, meeting.pk])
+    recipients = {
+        member.user
+        for member in pod.memberships.select_related('user').filter(
+            user__is_active=True,
+            meeting_reminders_enabled=True,
+        )
+    }
+    if pod.leader.is_active:
+        recipients.add(pod.leader)
+    for assignment in pod.mentors.select_related('mentor').filter(mentor__is_active=True):
+        recipients.add(assignment.mentor)
+
+    link_note = ' Call link is available.' if meeting.meeting_url else ''
+    when_text = formats.date_format(timezone.localtime(meeting.scheduled_at), 'DATETIME_FORMAT')
+    for recipient in recipients:
+        if actor is not None and recipient.pk == actor.pk:
+            continue
+        notify_user(
+            recipient,
+            f'{title_prefix}: {meeting.title}',
+            f'{pod.name} · {when_text}.{link_note}',
+            meeting_url,
+        )
+
+
 @login_required
 def pod_meeting_detail_view(request, pod_id, meeting_id):
     pod = get_object_or_404(Pod, pk=pod_id)
@@ -939,6 +977,7 @@ def pod_meeting_detail_view(request, pod_id, meeting_id):
     is_leader = pod.leader_id == request.user.pk
     is_admin = request.user.is_staff or request.user.is_superuser
     can_manage = is_leader or is_admin
+    can_edit_meeting = can_manage or meeting.created_by_id == request.user.pk
     can_participate = user_can_participate_in_pod(request.user, pod)
     members = list(pod.memberships.select_related('user').order_by('user__username'))
     attendance_records = {
@@ -952,6 +991,15 @@ def pod_meeting_detail_view(request, pod_id, meeting_id):
         for user_id, record in attendance_records.items()
         if record.attended
     ]
+    edit_meeting_form = PodMeetingForm(
+        request.POST if 'update_meeting' in request.POST else None,
+        initial={
+            'title': meeting.title,
+            'details': meeting.details,
+            'scheduled_at': timezone.localtime(meeting.scheduled_at).strftime('%Y-%m-%dT%H:%M'),
+            'meeting_url': meeting.meeting_url,
+        },
+    )
     follow_up_form = PodMeetingFollowUpForm(
         request.POST if 'save_follow_up' in request.POST else None,
         initial={'follow_up_notes': meeting.follow_up_notes},
@@ -969,7 +1017,22 @@ def pod_meeting_detail_view(request, pod_id, meeting_id):
         request.POST if 'add_meeting_comment' in request.POST else None,
     )
 
-    if request.method == 'POST' and 'save_follow_up' in request.POST:
+    if request.method == 'POST' and 'update_meeting' in request.POST:
+        if not can_edit_meeting:
+            return HttpResponseForbidden('Only Pod leaders or the meeting creator can edit this meeting.')
+        if edit_meeting_form.is_valid():
+            previous_url = meeting.meeting_url
+            meeting.title = edit_meeting_form.cleaned_data['title']
+            meeting.details = edit_meeting_form.cleaned_data['details']
+            meeting.scheduled_at = edit_meeting_form.cleaned_data['scheduled_at']
+            meeting.meeting_url = edit_meeting_form.cleaned_data['meeting_url']
+            meeting.save(update_fields=['title', 'details', 'scheduled_at', 'meeting_url'])
+            if meeting.meeting_url and meeting.meeting_url != previous_url:
+                _notify_pod_meeting(meeting, request.user, title_prefix='Meeting call link updated')
+            messages.success(request, 'Meeting details and call link were updated.')
+            return redirect('pod_meeting_detail', pod_id=pod.pk, meeting_id=meeting.pk)
+        messages.error(request, 'Please correct the errors in the meeting details below.')
+    elif request.method == 'POST' and 'save_follow_up' in request.POST:
         if not can_manage:
             return HttpResponseForbidden('Only Pod leaders can edit meeting follow-up notes.')
         if follow_up_form.is_valid():
@@ -1048,9 +1111,11 @@ def pod_meeting_detail_view(request, pod_id, meeting_id):
         'meeting': meeting,
         'is_leader': is_leader,
         'can_manage': can_manage,
+        'can_edit_meeting': can_edit_meeting,
         'can_participate': can_participate,
         'members': members,
         'attendance_records': attendance_records,
+        'edit_meeting_form': edit_meeting_form,
         'follow_up_form': follow_up_form,
         'attendance_form': attendance_form,
         'action_item_form': action_item_form,

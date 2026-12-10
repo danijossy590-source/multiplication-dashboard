@@ -3,6 +3,8 @@ from datetime import timedelta
 from django import forms
 from django.contrib.auth import get_user_model
 from django.utils import timezone
+from accounts.forms import NormalizedURLField
+from accounts.utils import generate_conference_room_url
 from .models import Pod, PodMember
 
 User = get_user_model()
@@ -151,6 +153,12 @@ class PodAnnouncementForm(forms.Form):
         max_length=5000,
         widget=forms.Textarea(attrs={'rows': 4}),
     )
+    call_url = NormalizedURLField(
+        max_length=500,
+        required=False,
+        label='Conference / call link (optional)',
+        widget=forms.TextInput(attrs={'placeholder': 'https://meet.google.com/... or zoom.us/j/...'}),
+    )
     is_pinned = forms.BooleanField(required=False)
 
 
@@ -285,10 +293,31 @@ class PodMeetingForm(forms.Form):
     )
     scheduled_at = forms.DateTimeField(
         label="Date and time (UTC)",
-        input_formats=['%Y-%m-%dT%H:%M'],
-        widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
+        input_formats=['%Y-%m-%dT%H:%M', '%Y-%m-%d %H:%M', '%Y-%m-%d %H:%M:%S'],
+        widget=forms.DateTimeInput(
+            format='%Y-%m-%dT%H:%M',
+            attrs={'type': 'datetime-local'},
+        ),
     )
-    meeting_url = forms.URLField(required=False)
+    meeting_url = NormalizedURLField(
+        max_length=500,
+        required=False,
+        label='Conference / call link',
+        help_text='Paste Zoom, Google Meet, or Jitsi link (https:// is added automatically if omitted).',
+        widget=forms.TextInput(attrs={'placeholder': 'https://meet.google.com/... or zoom.us/j/...'}),
+    )
+    generate_instant_link = forms.BooleanField(
+        required=False,
+        label='Generate an instant conference room link if no link is provided',
+    )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if cleaned_data.get('generate_instant_link') and not cleaned_data.get('meeting_url'):
+            cleaned_data['meeting_url'] = generate_conference_room_url(
+                cleaned_data.get('title') or 'pod-meeting'
+            )
+        return cleaned_data
 
 
 class PodBookForm(forms.Form):

@@ -226,7 +226,7 @@ class PodMeeting(models.Model):
     details = models.TextField(blank=True)
     follow_up_notes = models.TextField(blank=True)
     scheduled_at = models.DateTimeField()
-    meeting_url = models.URLField(blank=True)
+    meeting_url = models.URLField(max_length=500, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -325,6 +325,7 @@ class PodAnnouncement(models.Model):
     )
     title = models.CharField(max_length=200)
     body = models.TextField(max_length=5000)
+    call_url = models.URLField(max_length=500, blank=True)
     is_pinned = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 

@@ -68,3 +68,28 @@ class Mentorship(models.Model):
 
     def __str__(self):
         return f"{self.mentor.username} -> {self.mentee.username}"
+
+
+class PlatformConference(models.Model):
+    """Platform-wide conference announcement with an optional external or instant call link."""
+
+    title = models.CharField(max_length=200)
+    summary = models.TextField(blank=True)
+    scheduled_at = models.DateTimeField()
+    call_url = models.URLField(max_length=500, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        CustomUser,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='created_conferences',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['scheduled_at', '-created_at']
+
+    def __str__(self):
+        return self.title

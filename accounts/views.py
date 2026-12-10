@@ -7,11 +7,12 @@ from django.contrib.auth.views import LoginView
 from django.contrib import messages
 from django.core.mail import send_mail
 from django.urls import reverse
+from django.utils import formats, timezone
 from django.utils.encoding import force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from django.views.decorators.http import require_POST
-from .forms import CustomUserCreationForm, CustomUserChangeForm, ProfileForm
-from .models import CustomUser, Mentorship, Notification
+from .forms import CustomUserCreationForm, CustomUserChangeForm, ProfileForm, PlatformConferenceForm
+from .models import CustomUser, Mentorship, Notification, PlatformConference
 from accounts.utils import notify_user
 from accounts.tokens import account_verification_token
 from pods.models import Pod
@@ -235,3 +236,117 @@ def mark_notification_read(request, notification_id):
         notification.save(update_fields=['is_read'])
     messages.success(request, 'Notification marked as read.')
     return redirect('notifications')
+
+
+def _notify_active_users_of_conference(conference, exclude_user=None, prefix='Conference announced'):
+    """Create in-app notifications for all active users when a conference is published or updated."""
+    users = CustomUser.objects.filter(is_active=True)
+    if exclude_user is not None:
+        users = users.exclude(pk=exclude_user.pk)
+    when_text = formats.date_format(timezone.localtime(conference.scheduled_at), 'DATETIME_FORMAT')
+    link_status = 'Call link is ready.' if conference.call_url else 'Check conference details for updates.'
+    message = f'{conference.title} · {when_text}. {link_status}'
+    conference_url = reverse('conference_list')
+    Notification.objects.bulk_create([
+        Notification(
+            user=recipient,
+            title=f'{prefix}: {conference.title}',
+            message=message,
+            related_url=conference_url,
+        )
+        for recipient in users
+    ])
+
+
+def conference_list_view(request):
+    """Display active platform conferences and past conference announcements."""
+    conferences = PlatformConference.objects.select_related('created_by').all()
+    active_conferences = [c for c in conferences if c.is_active]
+    past_conferences = [c for c in conferences if not c.is_active]
+    can_manage_conferences = admin_required(request.user)
+    return render(request, 'accounts/conference_list.html', {
+        'active_conferences': active_conferences,
+        'past_conferences': past_conferences,
+        'can_manage_conferences': can_manage_conferences,
+    })
+
+
+@user_passes_test(admin_required, login_url='login')
+def conference_create_view(request):
+    """Allow administrators to announce a new platform-wide conference and call link."""
+    if request.method == 'POST':
+        form = PlatformConferenceForm(request.POST)
+        if form.is_valid():
+            conference = form.save(commit=False)
+            conference.created_by = request.user
+            conference.save()
+            if conference.is_active and form.cleaned_data.get('notify_all_users'):
+                _notify_active_users_of_conference(conference, exclude_user=request.user)
+            messages.success(request, f"Conference '{conference.title}' published.")
+            return redirect('conference_list')
+        messages.error(request, 'Please correct the errors in the conference form.')
+    else:
+        form = PlatformConferenceForm()
+
+    return render(request, 'accounts/conference_form.html', {
+        'form': form,
+        'title': 'Announce Platform Conference',
+        'submit_label': 'Publish Conference',
+    })
+
+
+@user_passes_test(admin_required, login_url='login')
+def conference_edit_view(request, conference_id):
+    """Allow administrators to update a conference's details or conference call link."""
+    conference = get_object_or_404(PlatformConference, pk=conference_id)
+    previous_call_url = conference.call_url
+
+    if request.method == 'POST':
+        form = PlatformConferenceForm(request.POST, instance=conference)
+        if form.is_valid():
+            conference = form.save()
+            if conference.is_active and form.cleaned_data.get('notify_all_users'):
+                prefix = (
+                    'Conference call link updated'
+                    if conference.call_url and conference.call_url != previous_call_url
+                    else 'Conference updated'
+                )
+                _notify_active_users_of_conference(
+                    conference,
+                    exclude_user=request.user,
+                    prefix=prefix,
+                )
+            messages.success(request, f"Conference '{conference.title}' updated.")
+            return redirect('conference_list')
+        messages.error(request, 'Please correct the errors in the conference form.')
+    else:
+        form = PlatformConferenceForm(
+            instance=conference,
+            initial={'notify_all_users': False},
+        )
+
+    return render(request, 'accounts/conference_form.html', {
+        'form': form,
+        'conference': conference,
+        'title': f'Edit Conference: {conference.title}',
+        'submit_label': 'Save Changes',
+    })
+
+
+@user_passes_test(admin_required, login_url='login')
+@require_POST
+def conference_delete_view(request, conference_id):
+    """Delete a platform conference announcement after confirmation."""
+    conference = get_object_or_404(PlatformConference, pk=conference_id)
+    if request.POST.get('confirm_action') != 'yes':
+        return render_confirmation(
+            request,
+            title=f'Delete conference "{conference.title}"?',
+            message='This removes the conference announcement and its call link from the platform.',
+            confirm_label='Delete conference',
+            cancel_url=reverse('conference_list'),
+        )
+    title = conference.title
+    conference.delete()
+    messages.success(request, f"Conference '{title}' was deleted.")
+    return redirect('conference_list')

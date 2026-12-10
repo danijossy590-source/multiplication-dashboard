@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
-from .models import CustomUser, Mentorship, Notification
+from .models import CustomUser, Mentorship, Notification, PlatformConference
 from .forms import AdminUserCreationForm, CustomUserChangeForm
 
 @admin.register(CustomUser)
@@ -28,3 +28,10 @@ class NotificationAdmin(admin.ModelAdmin):
     list_display = ['user', 'title', 'is_read', 'created_at']
     list_filter = ['is_read', 'created_at']
     search_fields = ['title', 'message', 'user__username']
+
+
+@admin.register(PlatformConference)
+class PlatformConferenceAdmin(admin.ModelAdmin):
+    list_display = ['title', 'scheduled_at', 'is_active', 'call_url', 'created_by']
+    list_filter = ['is_active', 'scheduled_at']
+    search_fields = ['title', 'summary', 'call_url']

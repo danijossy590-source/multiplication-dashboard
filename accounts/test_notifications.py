@@ -2,7 +2,7 @@ from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
 
-from accounts.models import CustomUser, Mentorship
+from accounts.models import CustomUser, Mentorship, Notification, PlatformConference
 from accounts.utils import notify_user, build_discipleship_tree, get_multiplication_stats
 from curriculum.models import Lesson
 from growth.models import Assignment, Reflection
@@ -80,3 +80,103 @@ class NotificationFlowTests(TestCase):
         self.assertEqual(tree[0]['completed_challenges'], 1)
         self.assertEqual(stats['gen_1_count'], 1)
         self.assertEqual(stats['total_footprint'], 1)
+
+
+class PlatformConferenceTests(TestCase):
+    def setUp(self):
+        self.admin = CustomUser.objects.create_user(
+            username='conf-admin',
+            email='conf-admin@example.com',
+            password='Pass1234!',
+            role='admin',
+            is_staff=True,
+            is_superuser=True,
+        )
+        self.member = CustomUser.objects.create_user(
+            username='conf-member',
+            email='conf-member@example.com',
+            password='Pass1234!',
+            role='mentee',
+        )
+
+    def test_non_admin_cannot_create_platform_conference(self):
+        self.client.force_login(self.member)
+        response = self.client.get(reverse('conference_create'), secure=True)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse('login'), response['Location'])
+
+    def test_admin_can_announce_conference_with_scheme_less_link_and_notify_users(self):
+        self.client.force_login(self.admin)
+        response = self.client.post(
+            reverse('conference_create'),
+            {
+                'title': 'Annual Gilgal Conference',
+                'summary': 'All disciples are invited to join.',
+                'scheduled_at': '2027-03-10T17:00',
+                'call_url': 'meet.google.com/abc-defg-hij',
+                'is_active': 'on',
+                'notify_all_users': 'on',
+            },
+            secure=True,
+        )
+
+        self.assertRedirects(response, reverse('conference_list'), fetch_redirect_response=False)
+        conference = PlatformConference.objects.get(title='Annual Gilgal Conference')
+        self.assertEqual(conference.call_url, 'https://meet.google.com/abc-defg-hij')
+        self.assertTrue(conference.is_active)
+
+        # Active banner should appear on the landing page and conferences page
+        landing_res = self.client.get(reverse('landing'), secure=True)
+        self.assertContains(landing_res, 'Annual Gilgal Conference')
+        self.assertContains(landing_res, 'https://meet.google.com/abc-defg-hij')
+
+        # Active member received an in-app notification pointing to conferences
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.member,
+                title__contains='Annual Gilgal Conference',
+                related_url=reverse('conference_list'),
+            ).exists()
+        )
+
+    def test_admin_can_generate_instant_conference_link_and_update_existing(self):
+        self.client.force_login(self.admin)
+        create_res = self.client.post(
+            reverse('conference_create'),
+            {
+                'title': 'Prayer Summit',
+                'summary': 'Instant link test.',
+                'scheduled_at': '2027-04-01T19:00',
+                'call_url': '',
+                'generate_instant_link': 'on',
+                'is_active': 'on',
+            },
+            secure=True,
+        )
+        self.assertEqual(create_res.status_code, 302)
+        conference = PlatformConference.objects.get(title='Prayer Summit')
+        self.assertTrue(conference.call_url.startswith('https://meet.jit.si/camp-of-gilgal-'))
+
+        # Edit the call link later
+        edit_res = self.client.post(
+            reverse('conference_edit', args=[conference.pk]),
+            {
+                'title': 'Prayer Summit Updated',
+                'summary': 'Updated link.',
+                'scheduled_at': '2027-04-01T19:30',
+                'call_url': 'zoom.us/j/987654321',
+                'is_active': 'on',
+                'notify_all_users': 'on',
+            },
+            secure=True,
+        )
+        self.assertRedirects(edit_res, reverse('conference_list'), fetch_redirect_response=False)
+        conference.refresh_from_db()
+        self.assertEqual(conference.title, 'Prayer Summit Updated')
+        self.assertEqual(conference.call_url, 'https://zoom.us/j/987654321')
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.member,
+                title__contains='Conference call link updated',
+            ).exists()
+        )

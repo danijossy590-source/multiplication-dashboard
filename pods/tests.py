@@ -1052,3 +1052,67 @@ class PodCommunityTests(TestCase):
             ).count(),
             1,
         )
+
+    def test_pod_meeting_link_normalization_instant_link_and_editing(self):
+        self.client.force_login(self.leader)
+        pod_url = reverse('pod_detail', args=[self.pod.pk])
+
+        # Schedule without https:// prefix -> auto-normalized and notifies member
+        create_res = self.client.post(
+            pod_url,
+            {
+                'schedule_meeting': '1',
+                'title': 'Leadership Sync',
+                'details': 'Conference call check.',
+                'scheduled_at': '2027-05-01T18:00',
+                'meeting_url': 'zoom.us/j/11223344',
+            },
+            secure=True,
+        )
+        self.assertRedirects(create_res, pod_url, fetch_redirect_response=False)
+        meeting = PodMeeting.objects.get(pod=self.pod, title='Leadership Sync')
+        self.assertEqual(meeting.meeting_url, 'https://zoom.us/j/11223344')
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.member,
+                title__contains='Leadership Sync',
+            ).exists()
+        )
+
+        # Edit meeting on meeting_detail to generate an instant Jitsi room
+        meeting_url = reverse('pod_meeting_detail', args=[self.pod.pk, meeting.pk])
+        edit_res = self.client.post(
+            meeting_url,
+            {
+                'update_meeting': '1',
+                'title': 'Leadership Sync Updated',
+                'details': 'Updated link.',
+                'scheduled_at': '2027-05-01T18:30',
+                'meeting_url': '',
+                'generate_instant_link': 'on',
+            },
+            secure=True,
+        )
+        self.assertRedirects(edit_res, meeting_url, fetch_redirect_response=False)
+        meeting.refresh_from_db()
+        self.assertEqual(meeting.title, 'Leadership Sync Updated')
+        self.assertTrue(meeting.meeting_url.startswith('https://meet.jit.si/camp-of-gilgal-'))
+
+    def test_pod_announcement_supports_conference_call_link(self):
+        self.client.force_login(self.leader)
+        community_url = reverse('pod_community', args=[self.pod.pk])
+        response = self.client.post(
+            community_url,
+            {
+                'publish_announcement': '1',
+                'title': 'Tonight Prayer Conference',
+                'body': 'Join us on the call at 8 PM.',
+                'call_url': 'meet.google.com/xyz-1234-abc',
+                'is_pinned': 'on',
+            },
+            secure=True,
+        )
+        self.assertRedirects(response, community_url, fetch_redirect_response=False)
+        page = self.client.get(community_url, secure=True)
+        self.assertContains(page, 'https://meet.google.com/xyz-1234-abc')
+        self.assertContains(page, 'Join conference call')

@@ -18,10 +18,22 @@ from django.contrib import admin
 from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
-from accounts.views import admin_dashboard, admin_users, landing_view
+from accounts.views import (
+    admin_dashboard,
+    admin_users,
+    conference_create_view,
+    conference_delete_view,
+    conference_edit_view,
+    conference_list_view,
+    landing_view,
+)
 
 urlpatterns = [
     path('', landing_view, name='landing'),
+    path('conferences/', conference_list_view, name='conference_list'),
+    path('conferences/create/', conference_create_view, name='conference_create'),
+    path('conferences/<int:conference_id>/edit/', conference_edit_view, name='conference_edit'),
+    path('conferences/<int:conference_id>/delete/', conference_delete_view, name='conference_delete'),
 
     path('admin/', admin_dashboard, name='admin_dashboard'),
     path('django-admin/', admin.site.urls),

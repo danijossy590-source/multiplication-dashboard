@@ -1,0 +1,33 @@
+{
+  "appId": "ng.com.gilgal.multiply",
+  "appName": "Gilgal Multiply",
+  "webDir": "www",
+  "server": {
+    "url": "https://gilgal.com.ng",
+    "cleartext": false,
+    "errorPath": "offline.html",
+    "allowNavigation": [
+      "gilgal.com.ng",
+      "*.gilgal.com.ng"
+    ]
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1500,
+      "launchAutoHide": true,
+      "backgroundColor": "#1e1b4b",
+      "androidScaleType": "CENTER_CROP",
+      "showSpinner": true,
+      "spinnerColor": "#ffffff"
+    },
+    "StatusBar": {
+      "style": "DARK",
+      "backgroundColor": "#1e1b4b"
+    }
+  }
+}

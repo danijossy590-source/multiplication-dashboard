@@ -1,6 +1,14 @@
 from django import forms
 from django.contrib.auth.forms import UserCreationForm, UserChangeForm
-from .models import CustomUser
+from .models import CustomUser, PlatformConference
+from .utils import generate_conference_room_url, normalize_call_url
+
+
+class NormalizedURLField(forms.URLField):
+    """URLField that automatically prepends https:// when a scheme is omitted."""
+
+    def to_python(self, value):
+        return super().to_python(normalize_call_url(value))
 
 class CustomUserCreationForm(UserCreationForm):
     email = forms.EmailField(
@@ -63,3 +71,48 @@ class ProfileForm(forms.ModelForm):
             'phone_number': forms.TextInput(attrs={'autocomplete': 'tel'}),
             'bio': forms.Textarea(attrs={'rows': 5, 'maxlength': 500}),
         }
+
+
+class PlatformConferenceForm(forms.ModelForm):
+    """Form for admins to announce a platform-wide conference and call link."""
+
+    scheduled_at = forms.DateTimeField(
+        label='Date and time (UTC)',
+        input_formats=['%Y-%m-%dT%H:%M', '%Y-%m-%d %H:%M', '%Y-%m-%d %H:%M:%S'],
+        widget=forms.DateTimeInput(
+            format='%Y-%m-%dT%H:%M',
+            attrs={'type': 'datetime-local'},
+        ),
+    )
+    call_url = NormalizedURLField(
+        max_length=500,
+        required=False,
+        label='Conference call link',
+        help_text='Paste your Zoom, Google Meet, YouTube Live, or Jitsi link (https:// is added automatically if omitted).',
+        widget=forms.TextInput(attrs={'placeholder': 'https://meet.google.com/... or zoom.us/j/...'}),
+    )
+    generate_instant_link = forms.BooleanField(
+        required=False,
+        label='Generate an instant Jitsi conference room link if no link is provided',
+    )
+    notify_all_users = forms.BooleanField(
+        required=False,
+        initial=True,
+        label='Send in-app notification to all active users',
+    )
+
+    class Meta:
+        model = PlatformConference
+        fields = ['title', 'summary', 'scheduled_at', 'call_url', 'is_active']
+        widgets = {
+            'title': forms.TextInput(attrs={'placeholder': 'e.g., Camp of Gilgal Global Discipleship Conference'}),
+            'summary': forms.Textarea(attrs={'rows': 4, 'placeholder': 'Share the conference theme, speakers, and joining instructions...'}),
+        }
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if cleaned_data.get('generate_instant_link') and not cleaned_data.get('call_url'):
+            cleaned_data['call_url'] = generate_conference_room_url(
+                cleaned_data.get('title') or 'conference'
+            )
+        return cleaned_data

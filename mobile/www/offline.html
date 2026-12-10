@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Offline | Camp of Gilgal Multiply</title>
+    <style>
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #f5f7fb;
+            color: #0f172a;
+            text-align: center;
+            padding: 24px;
+        }
+        .card {
+            max-width: 360px;
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 20px;
+            padding: 28px 24px;
+            box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+        }
+        .badge {
+            display: inline-block;
+            background: #eef2ff;
+            color: #3730a3;
+            font-size: 0.75rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            padding: 6px 12px;
+            border-radius: 999px;
+            margin-bottom: 14px;
+        }
+        h1 { font-size: 1.35rem; margin: 0 0 10px; color: #1e1b4b; }
+        p { font-size: 0.92rem; color: #475569; line-height: 1.5; margin: 0 0 20px; }
+        button {
+            width: 100%;
+            border: 0;
+            border-radius: 12px;
+            background: #312e81;
+            color: #ffffff;
+            font-size: 0.95rem;
+            font-weight: 700;
+            padding: 13px 18px;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <span class="badge">No Connection</span>
+        <h1>You appear to be offline</h1>
+        <p>Camp of Gilgal | Multiply requires an internet connection to sync with gilgal.com.ng. Please check your data or Wi-Fi and try again.</p>
+        <button type="button" onclick="window.location.href='https://gilgal.com.ng/'">Try Again</button>
+    </div>
+</body>
+</html>

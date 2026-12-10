@@ -11,3 +11,5 @@ env/
 db.sqlite3
 media/
 staticfiles/
+mobile/
+
