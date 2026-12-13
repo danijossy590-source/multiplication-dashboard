@@ -1057,6 +1057,9 @@ class PodCommunityTests(TestCase):
         self.client.force_login(self.leader)
         pod_url = reverse('pod_detail', args=[self.pod.pk])
 
+        schedule_page = self.client.get(pod_url, secure=True)
+        self.assertContains(schedule_page, 'type="text" name="meeting_url"')
+
         # Schedule without https:// prefix -> auto-normalized and notifies member
         create_res = self.client.post(
             pod_url,

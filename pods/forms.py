@@ -304,7 +304,11 @@ class PodMeetingForm(forms.Form):
         required=False,
         label='Conference / call link',
         help_text='Paste Zoom, Google Meet, or Jitsi link (https:// is added automatically if omitted).',
-        widget=forms.TextInput(attrs={'placeholder': 'https://meet.google.com/... or zoom.us/j/...'}),
+        widget=forms.TextInput(attrs={
+            'type': 'text',
+            'inputmode': 'url',
+            'placeholder': 'https://meet.google.com/... or zoom.us/j/...',
+        }),
     )
     generate_instant_link = forms.BooleanField(
         required=False,
