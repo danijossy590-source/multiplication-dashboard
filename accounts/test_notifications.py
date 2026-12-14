@@ -3,7 +3,12 @@ from django.test import TestCase
 from django.urls import reverse
 
 from accounts.models import CustomUser, Mentorship, Notification, PlatformConference
-from accounts.utils import notify_user, build_discipleship_tree, get_multiplication_stats
+from accounts.utils import (
+    build_discipleship_tree,
+    get_multiplication_stats,
+    normalize_call_url,
+    notify_user,
+)
 from curriculum.models import Lesson
 from growth.models import Assignment, Reflection
 from pods.models import Pod
@@ -99,6 +104,18 @@ class PlatformConferenceTests(TestCase):
             role='mentee',
         )
 
+    def test_call_url_normalization_handles_missing_and_partial_schemes(self):
+        examples = {
+            'meet.google.com/abc-defg-hij': 'https://meet.google.com/abc-defg-hij',
+            '//meet.google.com/abc-defg-hij': 'https://meet.google.com/abc-defg-hij',
+            'HTTP:meet.google.com/abc-defg-hij': 'http://meet.google.com/abc-defg-hij',
+            'https://meet.google.com/abc-defg-hij': 'https://meet.google.com/abc-defg-hij',
+        }
+
+        for pasted_url, expected_url in examples.items():
+            with self.subTest(pasted_url=pasted_url):
+                self.assertEqual(normalize_call_url(pasted_url), expected_url)
+
     def test_non_admin_cannot_create_platform_conference(self):
         self.client.force_login(self.member)
         response = self.client.get(reverse('conference_create'), secure=True)
@@ -138,6 +155,23 @@ class PlatformConferenceTests(TestCase):
                 related_url=reverse('conference_list'),
             ).exists()
         )
+
+    def test_admin_can_announce_conference_with_http_link(self):
+        self.client.force_login(self.admin)
+        response = self.client.post(
+            reverse('conference_create'),
+            {
+                'title': 'HTTP Conference',
+                'summary': 'Conference link accepts an explicit HTTP scheme.',
+                'scheduled_at': '2027-03-10T17:00',
+                'call_url': 'http://meet.google.com/abc-defg-hij',
+            },
+            secure=True,
+        )
+
+        self.assertRedirects(response, reverse('conference_list'), fetch_redirect_response=False)
+        conference = PlatformConference.objects.get(title='HTTP Conference')
+        self.assertEqual(conference.call_url, 'http://meet.google.com/abc-defg-hij')
 
     def test_admin_can_generate_instant_conference_link_and_update_existing(self):
         self.client.force_login(self.admin)

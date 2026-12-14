@@ -9,10 +9,17 @@ User = get_user_model()
 
 
 def normalize_call_url(raw_url):
-    """Trim whitespace and prepend https:// when a conference link omits a scheme."""
+    """Trim whitespace and ensure conference links use a complete HTTP(S) scheme."""
     value = (raw_url or '').strip()
     if not value:
         return ''
+    if value.startswith('//'):
+        return f'https:{value}'
+    for scheme in ('http', 'https'):
+        prefix = f'{scheme}:'
+        if value.lower().startswith(prefix):
+            address = value[len(prefix):].lstrip('/')
+            return f'{scheme}://{address}'
     if '://' not in value:
         return f'https://{value}'
     return value
