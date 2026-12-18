@@ -5,6 +5,7 @@
 {% block content %}
 <div class="bg-white p-8 rounded-lg shadow-md max-w-lg mx-auto">
     <h2 class="text-2xl font-bold mb-6 text-indigo-900">{{ title }}</h2>
+    <p class="mb-4 text-sm text-gray-600">Choose the features for this Pod. All optional features are off by default and can be changed later by the creating mentor or an admin.</p>
     <form method="post" class="space-y-4">
         {% csrf_token %}
         {{ form.as_p }}

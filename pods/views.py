@@ -2,6 +2,7 @@ import logging
 import smtplib
 import uuid
 import calendar
+from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 from datetime import timedelta
@@ -20,6 +21,7 @@ from django.utils.dateparse import parse_date
 from django.utils.text import slugify
 from django.urls import reverse
 from django.views.decorators.http import require_POST
+from accounts.models import Notification
 from accounts.utils import notify_user
 from config.confirmations import render_confirmation
 from curriculum.models import Lesson
@@ -68,6 +70,8 @@ from .forms import (
     PodMeetingAttendanceForm,
     PodMeetingCommentForm,
     PodNotificationPreferencesForm,
+    PodFeatureSettingsForm,
+    POD_FEATURE_FIELD_NAMES,
 )
 
 logger = logging.getLogger(__name__)
@@ -103,6 +107,45 @@ def user_can_participate_in_pod(user, pod):
     )
 
 
+def _notify_pod_chat_recipients(pod, author, related_url):
+    memberships = list(
+        pod.memberships.select_related('user').filter(user__is_active=True)
+    )
+    membership_preferences = {
+        membership.user_id: membership.discussion_notifications_enabled
+        for membership in memberships
+    }
+    recipients = {
+        membership.user_id: membership.user
+        for membership in memberships
+        if membership.discussion_notifications_enabled
+    }
+
+    if pod.leader.is_active and (
+        pod.leader_id not in membership_preferences
+        or membership_preferences[pod.leader_id]
+    ):
+        recipients[pod.leader_id] = pod.leader
+
+    for assignment in pod.mentors.select_related('mentor').filter(mentor__is_active=True):
+        mentor = assignment.mentor
+        if (
+            mentor.pk not in membership_preferences
+            or membership_preferences[mentor.pk]
+        ):
+            recipients[mentor.pk] = mentor
+
+    recipients.pop(author.pk, None)
+    for recipient in recipients.values():
+        notify_user(
+            recipient,
+            f'New message in {pod.name} Pod chat',
+            f'{author.get_username()} posted a new message in {pod.name}.',
+            related_url,
+            category=Notification.Category.CHAT,
+        )
+
+
 @login_required
 def pod_list_view(request):
     """
@@ -114,15 +157,19 @@ def pod_list_view(request):
     my_leading_pods = Pod.objects.filter(leader=request.user)
     my_memberships = PodMember.objects.filter(user=request.user).exclude(pod__leader=request.user)
     my_oversight_pods = ApprenticeOversight.objects.filter(mentor=request.user)
+    is_admin = request.user.is_staff or request.user.is_superuser
+    can_create_pod = is_admin or request.user.role == 'mentor'
 
     context = {
         'my_leading_pods': my_leading_pods,
         'my_memberships': my_memberships,
         'my_oversight_pods': my_oversight_pods,
         'all_pods': Pod.objects.select_related('leader').order_by('name')
-        if request.user.is_staff or request.user.is_superuser
+        if is_admin
         else Pod.objects.none(),
-        'is_admin': request.user.is_staff or request.user.is_superuser,
+        'is_admin': is_admin,
+        'can_create_pod': can_create_pod,
+        'can_launch_apprentice_pod': can_create_pod and my_leading_pods.exists(),
         'join_form': JoinPodForm(),
     }
     return render(request, 'pods/pod_list.html', context)
@@ -162,12 +209,16 @@ def pod_create_view(request):
     Creates a new Pod and automatically adds the user as Leader.
     """
     is_admin = request.user.is_staff or request.user.is_superuser
+    if not is_admin and request.user.role != 'mentor':
+        return HttpResponseForbidden('Only mentors and admins can create Pods.')
+
     if request.method == 'POST':
         form = PodForm(request.POST, is_admin=is_admin)
         if form.is_valid():
             with transaction.atomic():
                 pod = form.save(commit=False)
                 pod.leader = form.cleaned_data['leader'] if is_admin else request.user
+                pod.created_by = request.user
                 pod.save()
                 PodMember.objects.create(pod=pod, user=pod.leader, role='LEADER')
                 if is_admin:
@@ -203,17 +254,65 @@ def pod_detail_view(request, pod_id):
     is_overseers = ApprenticeOversight.objects.filter(apprentice_pod=pod, mentor=request.user).exists()
     is_admin = request.user.is_staff or request.user.is_superuser
     is_mentor = PodMentor.objects.filter(pod=pod, mentor=request.user).exists()
+    can_manage_features = is_admin or (
+        request.user.role == 'mentor'
+        and pod.created_by_id == request.user.pk
+    )
+    can_manage_join_code = is_admin or (
+        request.user.role == 'mentor'
+        and (is_leader or pod.created_by_id == request.user.pk)
+    )
 
     # Access security check
     if not user_has_pod_access(request.user, pod):
         messages.error(request, "You do not have permission to view this Pod.")
         return redirect('pod_list')
 
+    pod_chat_url = f'{reverse("pod_detail", args=[pod.pk])}#pod-chat'
+    if request.method == 'GET':
+        Notification.objects.filter(
+            user=request.user,
+            category=Notification.Category.CHAT,
+            related_url=pod_chat_url,
+            is_read=False,
+        ).update(is_read=True)
+
     members = pod.memberships.select_related('user').all()
     current_membership = PodMember.objects.filter(pod=pod, user=request.user).first()
+    private_chat_members = list(
+        pod.memberships.select_related('user').exclude(user=pod.leader)
+    )
+    private_chat_urls = {
+        reverse('pod_private_chat', args=[pod.pk, membership.user_id])
+        for membership in private_chat_members
+    }
+    if is_member and not is_leader:
+        private_chat_urls.add(
+            reverse('pod_private_chat', args=[pod.pk, request.user.pk])
+        )
+    private_message_counts = Counter(
+        request.user.notifications.filter(
+            category=Notification.Category.CHAT,
+            is_read=False,
+            related_url__in=private_chat_urls,
+        ).values_list('related_url', flat=True)
+    )
+    for membership in private_chat_members:
+        private_url = reverse(
+            'pod_private_chat',
+            args=[pod.pk, membership.user_id],
+        )
+        membership.unread_message_count = private_message_counts.get(private_url, 0)
+    unread_private_chat_count = 0
+    if is_member and not is_leader:
+        private_url = reverse(
+            'pod_private_chat',
+            args=[pod.pk, request.user.pk],
+        )
+        unread_private_chat_count = private_message_counts.get(private_url, 0)
 
     can_manage_members = is_leader or is_admin
-    can_manage_daily_checkins = is_leader or is_admin
+    can_manage_daily_checkins = can_manage_features
     can_participate = user_can_participate_in_pod(request.user, pod)
     add_member_form = AddMemberForm()
     assign_mentors_form = AssignMentorsForm(
@@ -225,8 +324,13 @@ def pod_detail_view(request, pod_id):
         PodNotificationPreferencesForm(instance=current_membership)
         if current_membership else None
     )
-    book = pod.reading_books.filter(is_current=True).first()
+    book = (
+        pod.reading_books.filter(is_current=True).first()
+        if pod.book_club_enabled
+        else None
+    )
     book_form = PodBookForm()
+    pod_feature_form = PodFeatureSettingsForm(instance=pod)
     book_review_form = None
     book_weeks = []
     available_week_count = 0
@@ -382,7 +486,20 @@ def pod_detail_view(request, pod_id):
                 'member_progress': member_progress,
             })
 
-    if request.method == 'POST' and 'save_notification_preferences' in request.POST:
+    if request.method == 'POST' and 'save_pod_features' in request.POST:
+        if not can_manage_features:
+            return HttpResponseForbidden(
+                'Only the mentor who created this Pod or an admin can change its features.'
+            )
+        pod_feature_form = PodFeatureSettingsForm(request.POST, instance=pod)
+        if pod_feature_form.is_valid():
+            pod_feature_form.save()
+            messages.success(
+                request,
+                'Pod features were updated. Existing Pod data is preserved when a feature is disabled.',
+            )
+            return redirect('pod_detail', pod_id=pod.pk)
+    elif request.method == 'POST' and 'save_notification_preferences' in request.POST:
         if not current_membership:
             return HttpResponseForbidden('Only Pod members can update their notification preferences.')
         notification_preferences_form = PodNotificationPreferencesForm(
@@ -395,7 +512,9 @@ def pod_detail_view(request, pod_id):
             return redirect('pod_detail', pod_id=pod.pk)
     elif request.method == 'POST' and 'toggle_daily_checkins' in request.POST:
         if not can_manage_daily_checkins:
-            return HttpResponseForbidden('Only this Pod leader can change daily check-in settings.')
+            return HttpResponseForbidden(
+                'Only the mentor who created this Pod or an admin can change its features.'
+            )
         pod.daily_checkins_enabled = request.POST.get('daily_checkins_enabled') == 'on'
         pod.save(update_fields=['daily_checkins_enabled'])
         if pod.daily_checkins_enabled:
@@ -422,6 +541,12 @@ def pod_detail_view(request, pod_id):
             return redirect(
                 f"{reverse('pod_detail', args=[pod.pk])}?date={selected_date.isoformat()}#daily-checkins"
             )
+    elif (
+        request.method == 'POST'
+        and 'assign_book' in request.POST
+        and not pod.book_club_enabled
+    ):
+        return HttpResponseForbidden('The book club feature is disabled for this Pod.')
     elif can_manage_members and request.method == 'POST' and 'assign_book' in request.POST:
         book_form = PodBookForm(request.POST, request.FILES)
         if book_form.is_valid():
@@ -462,6 +587,12 @@ def pod_detail_view(request, pod_id):
                     ])
                 messages.success(request, f"'{book.title}' is ready to read in {pod.name}.")
                 return redirect('pod_detail', pod_id=pod.id)
+    elif (
+        request.method == 'POST'
+        and 'submit_book_review' in request.POST
+        and not pod.book_club_enabled
+    ):
+        return HttpResponseForbidden('The book club feature is disabled for this Pod.')
     elif can_participate and book and request.method == 'POST' and 'submit_book_review' in request.POST:
         days_since_start = (timezone.localdate() - book.started_on).days
         available_week_count = min(
@@ -501,8 +632,8 @@ def pod_detail_view(request, pod_id):
             except User.DoesNotExist:
                 messages.error(request, f"User '{username}' does not exist.")
     elif request.method == 'POST' and 'rotate_join_code' in request.POST:
-        if not can_manage_members:
-            return HttpResponseForbidden('Only admins and this Pod leader can manage its join code.')
+        if not can_manage_join_code:
+            return HttpResponseForbidden('Only the Pod mentor who created it or an admin can manage its join code.')
         pod.rotate_join_code()
         messages.success(request, f"A new access code was generated for '{pod.name}'. The old code no longer works.")
         return redirect('pod_detail', pod_id=pod.id)
@@ -521,6 +652,12 @@ def pod_detail_view(request, pod_id):
                 )
             messages.success(request, f"Mentors updated for {pod.name}.")
             return redirect('pod_detail', pod_id=pod.id)
+    elif (
+        request.method == 'POST'
+        and 'send_message' in request.POST
+        and not pod.group_chat_enabled
+    ):
+        return HttpResponseForbidden('Group chat is disabled for this Pod.')
     elif can_participate and request.method == 'POST' and 'send_message' in request.POST:
         message_form = PodMessageForm(request.POST)
         if message_form.is_valid():
@@ -529,7 +666,14 @@ def pod_detail_view(request, pod_id):
                 author=request.user,
                 body=message_form.cleaned_data['body'],
             )
+            _notify_pod_chat_recipients(pod, request.user, pod_chat_url)
             return redirect('pod_detail', pod_id=pod.id)
+    elif (
+        request.method == 'POST'
+        and 'schedule_meeting' in request.POST
+        and not pod.meetings_enabled
+    ):
+        return HttpResponseForbidden('Meetings are disabled for this Pod.')
     elif can_participate and request.method == 'POST' and 'schedule_meeting' in request.POST:
         meeting_form = PodMeetingForm(request.POST)
         if meeting_form.is_valid():
@@ -674,22 +818,23 @@ def pod_detail_view(request, pod_id):
         'members': members,
         'mentors': pod.mentors.select_related('mentor').all(),
         'chat_messages': pod.messages.select_related('author').all(),
-        'private_chat_members': pod.memberships.select_related('user').exclude(
-            user=pod.leader,
-        ),
+        'private_chat_members': private_chat_members,
+        'unread_private_chat_count': unread_private_chat_count,
         'meetings': pod.meetings.select_related('created_by').all(),
         'is_leader': is_leader,
         'is_member': is_member,
         'is_overseers': is_overseers,
         'is_admin': is_admin,
         'is_mentor': is_mentor,
+        'can_manage_features': can_manage_features,
+        'can_manage_join_code': can_manage_join_code,
+        'pod_feature_form': pod_feature_form,
         'can_manage_members': can_manage_members,
         'can_participate': can_participate,
         'add_member_form': add_member_form,
         'assign_mentors_form': assign_mentors_form,
         'message_form': message_form,
         'meeting_form': meeting_form,
-        'can_manage_join_code': can_manage_members,
         'can_manage_daily_checkins': can_manage_daily_checkins,
         'notification_preferences_form': notification_preferences_form,
         'can_view_daily_checkins': can_view_daily_checkins,
@@ -726,19 +871,54 @@ def pod_private_chat_view(request, pod_id, member_id):
     member = membership.user
     if member.pk == pod.leader_id or request.user.pk not in (member.pk, pod.leader_id):
         return HttpResponseForbidden('Only this Pod member and its leader can view this conversation.')
+    if not pod.private_chat_enabled:
+        return HttpResponseForbidden('Private chat is disabled for this Pod.')
 
     conversation = PodPrivateMessage.objects.filter(
         pod=pod,
         member=member,
     ).select_related('sender')
     form = PodPrivateMessageForm(request.POST or None)
+    private_chat_url = reverse(
+        'pod_private_chat',
+        args=[pod.pk, member.pk],
+    )
+    if request.method == 'GET':
+        Notification.objects.filter(
+            user=request.user,
+            category=Notification.Category.CHAT,
+            related_url=private_chat_url,
+            is_read=False,
+        ).update(is_read=True)
+
     if request.method == 'POST' and form.is_valid():
+        is_new_chat = not conversation.exists()
         PodPrivateMessage.objects.create(
             pod=pod,
             member=member,
             sender=request.user,
             body=form.cleaned_data['body'],
         )
+        recipient = pod.leader if request.user.pk == member.pk else member
+        recipient_membership = PodMember.objects.filter(
+            pod=pod,
+            user=recipient,
+        ).first()
+        if recipient.is_active and (
+            recipient_membership is None
+            or recipient_membership.discussion_notifications_enabled
+        ):
+            notify_user(
+                recipient,
+                (
+                    f'New private chat in {pod.name}'
+                    if is_new_chat
+                    else f'New private message from {request.user.get_username()}'
+                ),
+                f'You have a new private message in {pod.name}.',
+                private_chat_url,
+                category=Notification.Category.CHAT,
+            )
         return redirect(
             'pod_private_chat',
             pod_id=pod.pk,
@@ -758,6 +938,8 @@ def pod_community_view(request, pod_id):
     pod = get_object_or_404(Pod, pk=pod_id)
     if not user_has_pod_access(request.user, pod):
         return HttpResponseForbidden('You do not have access to this Pod.')
+    if not pod.learning_space_enabled:
+        return HttpResponseForbidden('The Pod learning space is disabled.')
 
     is_leader = pod.leader_id == request.user.pk
     is_admin = request.user.is_staff or request.user.is_superuser
@@ -973,6 +1155,8 @@ def pod_meeting_detail_view(request, pod_id, meeting_id):
     meeting = get_object_or_404(PodMeeting, pk=meeting_id, pod=pod)
     if not user_has_pod_access(request.user, pod):
         return HttpResponseForbidden('You do not have access to this Pod meeting.')
+    if not pod.meetings_enabled:
+        return HttpResponseForbidden('Meetings are disabled for this Pod.')
 
     is_leader = pod.leader_id == request.user.pk
     is_admin = request.user.is_staff or request.user.is_superuser
@@ -1130,6 +1314,8 @@ def pod_book_file_view(request, pod_id, book_id):
     book = get_object_or_404(PodBook, pk=book_id, pod_id=pod_id)
     if not user_has_pod_access(request.user, book.pod):
         return HttpResponseForbidden('You do not have permission to access this Pod book.')
+    if not book.pod.book_club_enabled:
+        return HttpResponseForbidden('The book club feature is disabled for this Pod.')
     return FileResponse(
         book.document.open('rb'),
         as_attachment=True,
@@ -1185,6 +1371,8 @@ def pod_book_read_view(request, pod_id, book_id):
     )
     if not user_has_pod_access(request.user, book.pod):
         return HttpResponseForbidden('You do not have permission to read this Pod book.')
+    if not book.pod.book_club_enabled:
+        return HttpResponseForbidden('The book club feature is disabled for this Pod.')
 
     try:
         _ensure_book_reader(book)
@@ -1241,6 +1429,8 @@ def pod_book_read_file_view(request, pod_id, book_id):
     )
     if not user_has_pod_access(request.user, book.pod):
         return HttpResponseForbidden('You do not have permission to read this Pod book.')
+    if not book.pod.book_club_enabled:
+        return HttpResponseForbidden('The book club feature is disabled for this Pod.')
     if not book.reader_pdf:
         return HttpResponseForbidden('The in-browser book reader is not prepared yet.')
     return FileResponse(
@@ -1262,6 +1452,8 @@ def pod_book_section_progress_view(request, pod_id, book_id, section_id):
     )
     if not user_has_pod_access(request.user, book.pod):
         return HttpResponseForbidden('You do not have permission to update this Pod book.')
+    if not book.pod.book_club_enabled:
+        return HttpResponseForbidden('The book club feature is disabled for this Pod.')
     if not user_can_participate_in_pod(request.user, book.pod):
         return HttpResponseForbidden('Only Pod participants can update reading progress.')
 
@@ -1295,6 +1487,8 @@ def pod_book_review_comment_view(request, pod_id, book_id, review_id):
     )
     if not user_has_pod_access(request.user, book.pod):
         return HttpResponseForbidden('You do not have permission to access this Pod book.')
+    if not book.pod.book_club_enabled:
+        return HttpResponseForbidden('The book club feature is disabled for this Pod.')
     if not user_can_participate_in_pod(request.user, book.pod):
         return HttpResponseForbidden('Only Pod participants can comment on book reviews.')
 
@@ -1376,6 +1570,10 @@ def launch_apprentice_pod_view(request):
     Allows a mentor to appoint an apprentice and launch a new branch Pod for them,
     automatically setting up ApprenticeOversight.
     """
+    is_admin = request.user.is_staff or request.user.is_superuser
+    if not is_admin and request.user.role != 'mentor':
+        return HttpResponseForbidden('Only mentors and admins can create apprentice Pods.')
+
     if request.method == 'POST':
         form = LaunchApprenticePodForm(request.POST, leader=request.user)
         if form.is_valid():
@@ -1396,7 +1594,12 @@ def launch_apprentice_pod_view(request):
                 name=new_pod_name,
                 description=new_pod_desc,
                 leader=apprentice_user,
-                status='active'
+                created_by=request.user,
+                status='active',
+                **{
+                    field_name: form.cleaned_data[field_name]
+                    for field_name in POD_FEATURE_FIELD_NAMES
+                },
             )
 
             # 2. Set apprentice as LEADER in the new pod

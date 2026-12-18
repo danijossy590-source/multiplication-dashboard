@@ -11,15 +11,15 @@
             <p class="mt-1 text-sm text-slate-500">Find your community, serve together, and grow as disciples.</p>
         </div>
         <div class="flex flex-wrap gap-2">
+            {% if can_create_pod %}
             <a href="{% url 'pod_create' %}" class="inline-flex items-center gap-2 rounded-xl bg-indigo-700 px-4 py-2.5 text-center text-sm font-semibold text-white shadow-sm hover:bg-indigo-800">
                 <svg class="h-4 w-4" aria-hidden="true"><use href="#icon-plus"></use></svg>Create New Pod
             </a>
-            {% if not is_admin %}
-            {% if my_leading_pods %}
+            {% endif %}
+            {% if can_launch_apprentice_pod %}
             <a href="{% url 'launch_apprentice' %}" class="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-center text-sm font-semibold text-white shadow-sm hover:bg-emerald-800">
                 <svg class="h-4 w-4" aria-hidden="true"><use href="#icon-user-plus"></use></svg>Launch Apprentice Pod
             </a>
-            {% endif %}
             {% endif %}
         </div>
     </div>

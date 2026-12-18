@@ -48,6 +48,111 @@ def make_pdf(page_count):
     return output.getvalue()
 
 
+class PodChatNotificationTests(TestCase):
+    def setUp(self):
+        self.leader = CustomUser.objects.create_user(
+            username='chat-leader',
+            password='test-password',
+        )
+        self.member = CustomUser.objects.create_user(
+            username='chat-member',
+            password='test-password',
+        )
+        self.other_member = CustomUser.objects.create_user(
+            username='chat-other-member',
+            password='test-password',
+        )
+        self.opted_out_member = CustomUser.objects.create_user(
+            username='chat-opted-out',
+            password='test-password',
+        )
+        self.pod = Pod.objects.create(
+            name='Chat Notification Pod',
+            leader=self.leader,
+            group_chat_enabled=True,
+            private_chat_enabled=True,
+        )
+        PodMember.objects.create(pod=self.pod, user=self.leader, role='LEADER')
+        PodMember.objects.create(pod=self.pod, user=self.member, role='MEMBER')
+        PodMember.objects.create(pod=self.pod, user=self.other_member, role='MEMBER')
+        PodMember.objects.create(
+            pod=self.pod,
+            user=self.opted_out_member,
+            role='MEMBER',
+            discussion_notifications_enabled=False,
+        )
+
+    def test_group_messages_notify_participants_and_respect_preferences(self):
+        self.client.force_login(self.member)
+
+        response = self.client.post(
+            reverse('pod_detail', args=[self.pod.pk]),
+            {'send_message': '1', 'body': 'New group message'},
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        notifications = Notification.objects.filter(
+            category=Notification.Category.CHAT,
+        )
+        self.assertSetEqual(
+            set(notifications.values_list('user_id', flat=True)),
+            {self.leader.pk, self.other_member.pk},
+        )
+        self.assertTrue(
+            notifications.filter(
+                related_url=f'{reverse("pod_detail", args=[self.pod.pk])}#pod-chat',
+            ).exists()
+        )
+        self.client.force_login(self.other_member)
+        self.client.get(reverse('pod_detail', args=[self.pod.pk]), secure=True)
+        self.assertFalse(
+            Notification.objects.filter(
+                user=self.other_member,
+                category=Notification.Category.CHAT,
+                is_read=False,
+            ).exists()
+        )
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.leader,
+                category=Notification.Category.CHAT,
+                is_read=False,
+            ).exists()
+        )
+
+    def test_private_messages_show_badge_and_are_marked_read_when_opened(self):
+        private_chat_url = reverse(
+            'pod_private_chat',
+            args=[self.pod.pk, self.member.pk],
+        )
+        self.client.force_login(self.member)
+        self.client.post(
+            private_chat_url,
+            {'body': 'Please reply privately.'},
+            secure=True,
+        )
+        notification = Notification.objects.get(
+            user=self.leader,
+            category=Notification.Category.CHAT,
+        )
+        self.assertIn('New private chat', notification.title)
+
+        self.client.force_login(self.leader)
+        pod_response = self.client.get(
+            reverse('pod_detail', args=[self.pod.pk]),
+            secure=True,
+        )
+        self.assertContains(pod_response, '1 unread chat messages')
+        self.assertContains(pod_response, '1 unread private messages')
+
+        chat_response = self.client.get(private_chat_url, secure=True)
+        self.assertEqual(chat_response.status_code, 200)
+        notification.refresh_from_db()
+        self.assertTrue(notification.is_read)
+        self.assertNotContains(chat_response, '1 unread chat messages')
+
+
 class PodBookSectioningTests(TestCase):
     def test_chapter_headings_are_kept_together_in_weekly_sections(self):
         pages = [
@@ -91,13 +196,23 @@ class PodPageTests(TestCase):
             username='pod-leader',
             email='pod-leader@example.com',
             password='test-password',
+            role='mentor',
         )
         self.member = CustomUser.objects.create_user(
             username='pod-member',
             email='pod-member@example.com',
             password='test-password',
         )
-        self.pod = Pod.objects.create(name='Test Pod', leader=self.leader)
+        self.pod = Pod.objects.create(
+            name='Test Pod',
+            leader=self.leader,
+            created_by=self.leader,
+            group_chat_enabled=True,
+            private_chat_enabled=True,
+            meetings_enabled=True,
+            book_club_enabled=True,
+            learning_space_enabled=True,
+        )
         PodMember.objects.create(pod=self.pod, user=self.leader, role='LEADER')
         PodMember.objects.create(pod=self.pod, user=self.member, role='MEMBER')
 
@@ -146,8 +261,180 @@ class PodPageTests(TestCase):
         self.assertEqual(response.status_code, 302)
         pod = Pod.objects.get(name='Admin Pod')
         self.assertEqual(pod.leader, self.leader)
+        self.assertEqual(pod.created_by, admin)
+        self.assertFalse(pod.group_chat_enabled)
+        self.assertFalse(pod.book_club_enabled)
         self.assertTrue(PodMember.objects.filter(pod=pod, user=self.leader, role='LEADER').exists())
         self.assertTrue(PodMentor.objects.filter(pod=pod, mentor=mentor).exists())
+        feature_response = self.client.post(
+            reverse('pod_detail', args=[pod.pk]),
+            {
+                'save_pod_features': '1',
+                'group_chat_enabled': 'on',
+            },
+            secure=True,
+        )
+        self.assertEqual(feature_response.status_code, 302)
+        pod.refresh_from_db()
+        self.assertTrue(pod.group_chat_enabled)
+
+    def test_mentees_cannot_create_pods_or_apprentice_pods(self):
+        self.client.force_login(self.member)
+
+        create_response = self.client.post(
+            reverse('pod_create'),
+            {'name': 'Mentee Pod'},
+            secure=True,
+        )
+        launch_response = self.client.get(
+            reverse('launch_apprentice'),
+            secure=True,
+        )
+
+        self.assertEqual(create_response.status_code, 403)
+        self.assertEqual(launch_response.status_code, 403)
+        self.assertFalse(Pod.objects.filter(name='Mentee Pod').exists())
+
+    def test_mentor_can_choose_features_and_new_pod_features_start_disabled(self):
+        mentor = CustomUser.objects.create_user(
+            username='feature-mentor',
+            password='test-password',
+            role='mentor',
+        )
+        self.client.force_login(mentor)
+
+        response = self.client.post(
+            reverse('pod_create'),
+            {
+                'name': 'Customized Pod',
+                'group_chat_enabled': 'on',
+                'daily_checkins_enabled': 'on',
+                'learning_space_enabled': 'on',
+            },
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        pod = Pod.objects.get(name='Customized Pod')
+        self.assertEqual(pod.created_by, mentor)
+        self.assertTrue(pod.group_chat_enabled)
+        self.assertTrue(pod.daily_checkins_enabled)
+        self.assertTrue(pod.learning_space_enabled)
+        self.assertFalse(pod.private_chat_enabled)
+        self.assertFalse(pod.meetings_enabled)
+        self.assertFalse(pod.book_club_enabled)
+
+    def test_mentor_can_choose_features_for_an_apprentice_pod(self):
+        self.client.force_login(self.leader)
+
+        response = self.client.post(
+            reverse('launch_apprentice'),
+            {
+                'apprentice': self.member.pk,
+                'new_pod_name': 'Apprentice Branch',
+                'new_pod_description': 'A new branch Pod.',
+                'private_chat_enabled': 'on',
+            },
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        pod = Pod.objects.get(name='Apprentice Branch')
+        self.assertEqual(pod.created_by, self.leader)
+        self.assertEqual(pod.leader, self.member)
+        self.assertTrue(pod.private_chat_enabled)
+        self.assertFalse(pod.group_chat_enabled)
+        self.assertFalse(pod.learning_space_enabled)
+
+    def test_only_creator_mentor_or_admin_can_change_pod_features(self):
+        self.client.force_login(self.member)
+        denied_response = self.client.post(
+            reverse('pod_detail', args=[self.pod.pk]),
+            {'save_pod_features': '1', 'group_chat_enabled': 'on'},
+            secure=True,
+        )
+        self.assertEqual(denied_response.status_code, 403)
+
+        PodMessage.objects.create(
+            pod=self.pod,
+            author=self.member,
+            body='Saved before the feature was disabled.',
+        )
+        self.client.force_login(self.leader)
+        update_response = self.client.post(
+            reverse('pod_detail', args=[self.pod.pk]),
+            {
+                'save_pod_features': '1',
+                'private_chat_enabled': 'on',
+            },
+            secure=True,
+        )
+        self.assertEqual(update_response.status_code, 302)
+        self.pod.refresh_from_db()
+        self.assertFalse(self.pod.group_chat_enabled)
+        self.assertFalse(self.pod.book_club_enabled)
+        self.assertTrue(self.pod.private_chat_enabled)
+        self.assertTrue(
+            PodMessage.objects.filter(
+                pod=self.pod,
+                body='Saved before the feature was disabled.',
+            ).exists()
+        )
+        blocked_chat_response = self.client.post(
+            reverse('pod_detail', args=[self.pod.pk]),
+            {'send_message': '1', 'body': 'This should be blocked.'},
+            secure=True,
+        )
+        self.assertEqual(blocked_chat_response.status_code, 403)
+
+    def test_disabled_pod_features_block_direct_routes(self):
+        self.pod.group_chat_enabled = False
+        self.pod.private_chat_enabled = False
+        self.pod.meetings_enabled = False
+        self.pod.book_club_enabled = False
+        self.pod.learning_space_enabled = False
+        self.pod.save(update_fields=[
+            'group_chat_enabled',
+            'private_chat_enabled',
+            'meetings_enabled',
+            'book_club_enabled',
+            'learning_space_enabled',
+        ])
+        meeting = PodMeeting.objects.create(
+            pod=self.pod,
+            created_by=self.leader,
+            title='Disabled meeting',
+            scheduled_at=timezone.now() + timedelta(days=1),
+        )
+        book = PodBook.objects.create(
+            pod=self.pod,
+            title='Disabled book',
+            document='pods/books/disabled.pdf',
+            assigned_by=self.leader,
+        )
+        self.client.force_login(self.member)
+
+        private_chat_response = self.client.get(
+            reverse('pod_private_chat', args=[self.pod.pk, self.member.pk]),
+            secure=True,
+        )
+        community_response = self.client.get(
+            reverse('pod_community', args=[self.pod.pk]),
+            secure=True,
+        )
+        meeting_response = self.client.get(
+            reverse('pod_meeting_detail', args=[self.pod.pk, meeting.pk]),
+            secure=True,
+        )
+        book_response = self.client.get(
+            reverse('pod_book_file', args=[self.pod.pk, book.pk]),
+            secure=True,
+        )
+
+        self.assertEqual(private_chat_response.status_code, 403)
+        self.assertEqual(community_response.status_code, 403)
+        self.assertEqual(meeting_response.status_code, 403)
+        self.assertEqual(book_response.status_code, 403)
 
     def test_mentor_can_create_pod_pod_lesson_and_teach_master_lesson(self):
         mentor = CustomUser.objects.create_user(
@@ -855,7 +1142,12 @@ class PodCommunityTests(TestCase):
             username='community-other-member',
             password='test-password',
         )
-        self.pod = Pod.objects.create(name='Community Pod', leader=self.leader)
+        self.pod = Pod.objects.create(
+            name='Community Pod',
+            leader=self.leader,
+            learning_space_enabled=True,
+            meetings_enabled=True,
+        )
         PodMember.objects.create(pod=self.pod, user=self.leader, role='LEADER')
         PodMember.objects.create(pod=self.pod, user=self.member, role='MEMBER')
         PodMember.objects.create(pod=self.pod, user=self.other_member, role='MEMBER')

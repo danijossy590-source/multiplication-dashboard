@@ -32,7 +32,13 @@ def generate_conference_room_url(title='conference'):
     return f'https://meet.jit.si/camp-of-gilgal-{slug}-{suffix}'
 
 
-def notify_user(user, title, message, related_url=''):
+def notify_user(
+    user,
+    title,
+    message,
+    related_url='',
+    category=Notification.Category.GENERAL,
+):
     if not user or not getattr(user, 'is_authenticated', False):
         return None
     return Notification.objects.create(
@@ -40,6 +46,7 @@ def notify_user(user, title, message, related_url=''):
         title=title,
         message=message,
         related_url=related_url,
+        category=category,
     )
 
 

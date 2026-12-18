@@ -18,7 +18,7 @@
     <div class="space-y-3">
         {% for notification in notifications %}
             <div class="site-card flex gap-4 p-4 sm:p-5 {% if not notification.is_read %}border-indigo-200 bg-indigo-50/50{% endif %}">
-                <span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl {% if notification.is_read %}bg-slate-100 text-slate-500{% else %}bg-indigo-100 text-indigo-700{% endif %}"><svg class="h-5 w-5" aria-hidden="true"><use href="#icon-bell"></use></svg></span>
+                <span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl {% if notification.is_read %}bg-slate-100 text-slate-500{% else %}bg-indigo-100 text-indigo-700{% endif %}"><svg class="h-5 w-5" aria-hidden="true"><use href="{% if notification.category == 'chat' %}#icon-message{% else %}#icon-bell{% endif %}"></use></svg></span>
                 <div class="min-w-0 flex-1">
                 <div class="flex items-start justify-between gap-3">
                     <div>

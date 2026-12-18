@@ -9,15 +9,29 @@ from .models import Pod, PodMember
 
 User = get_user_model()
 
+POD_FEATURE_FIELD_NAMES = (
+    'group_chat_enabled',
+    'private_chat_enabled',
+    'meetings_enabled',
+    'book_club_enabled',
+    'daily_checkins_enabled',
+    'learning_space_enabled',
+)
+
 
 class PodForm(forms.ModelForm):
     '''this creates the Pod form'''
     class Meta:
         model = Pod
-        fields = ['name', 'description']
+        fields = ['name', 'description', *POD_FEATURE_FIELD_NAMES]
 
     def __init__(self, *args, **kwargs):
         is_admin = kwargs.pop('is_admin', False)
+        initial = kwargs.get('initial') or {}
+        kwargs['initial'] = {
+            **{field_name: False for field_name in POD_FEATURE_FIELD_NAMES},
+            **initial,
+        }
         super().__init__(*args, **kwargs)
         if is_admin:
             active_users = User.objects.filter(is_active=True).order_by('username')
@@ -31,6 +45,18 @@ class PodForm(forms.ModelForm):
                 widget=forms.CheckboxSelectMultiple,
                 help_text="Optionally assign mentors who can participate in this Pod.",
             )
+
+
+class PodFeatureSettingsForm(forms.ModelForm):
+    class Meta:
+        model = Pod
+        fields = [
+            'group_chat_enabled',
+            'private_chat_enabled',
+            'meetings_enabled',
+            'book_club_enabled',
+            'learning_space_enabled',
+        ]
 
 
 class AddMemberForm(forms.Form):
@@ -396,6 +422,14 @@ class LaunchApprenticePodForm(forms.Form):
     def __init__(self, *args, **kwargs):
         leader = kwargs.pop('leader', None)
         super().__init__(*args, **kwargs)
+        for field_name in POD_FEATURE_FIELD_NAMES:
+            model_field = Pod._meta.get_field(field_name)
+            self.fields[field_name] = forms.BooleanField(
+                label=model_field.verbose_name,
+                help_text=model_field.help_text,
+                required=False,
+                initial=False,
+            )
         if leader:
             # Only allow selecting members from pods led by this leader
             pod_ids = Pod.objects.filter(leader=leader).values_list('id', flat=True)

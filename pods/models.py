@@ -24,11 +24,44 @@ class Pod(models.Model):
         related_name='leading_pods',
         help_text="The primary leader/mentor of this Pod"
     )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='created_pods',
+        null=True,
+        blank=True,
+    )
     join_code = models.CharField(max_length=24, unique=True, blank=True, null=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
+    group_chat_enabled = models.BooleanField(
+        'Pod group chat',
+        default=False,
+        help_text='Allow members to use the shared Pod chat.',
+    )
+    private_chat_enabled = models.BooleanField(
+        'Private member-to-leader chat',
+        default=False,
+        help_text='Allow members to message their Pod leader privately.',
+    )
+    meetings_enabled = models.BooleanField(
+        'Meetings',
+        default=False,
+        help_text='Allow members to schedule and manage Pod meetings.',
+    )
+    book_club_enabled = models.BooleanField(
+        'Book club and reviews',
+        default=False,
+        help_text='Allow book assignments, reading progress, and reviews.',
+    )
     daily_checkins_enabled = models.BooleanField(
         default=False,
+        verbose_name='Daily prayer and devotional check-ins',
         help_text='Allow Pod members to record daily prayer time and devotional notes.',
+    )
+    learning_space_enabled = models.BooleanField(
+        'Pod learning space',
+        default=False,
+        help_text='Allow announcements, prayer requests, weekly goals, and resources.',
     )
     created_at = models.DateTimeField(auto_now_add=True)
 

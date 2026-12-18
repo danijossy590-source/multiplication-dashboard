@@ -36,10 +36,19 @@ class CustomUser(AbstractUser):
 
 
 class Notification(models.Model):
+    class Category(models.TextChoices):
+        GENERAL = 'general', 'General'
+        CHAT = 'chat', 'Chat'
+
     user = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name='notifications')
     title = models.CharField(max_length=200)
     message = models.TextField()
     related_url = models.CharField(max_length=255, blank=True, default='')
+    category = models.CharField(
+        max_length=10,
+        choices=Category.choices,
+        default=Category.GENERAL,
+    )
     is_read = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
