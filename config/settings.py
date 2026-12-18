@@ -80,6 +80,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'anymail',
     'pods',
     'accounts',
     'curriculum',
@@ -203,22 +204,30 @@ DEEPSEEK_BASE_URL = os.getenv(
 DEEPSEEK_TIMEOUT = int(os.getenv('DEEPSEEK_TIMEOUT', '90'))
 
 
-# Use the console backend during local development; production defaults to Gmail
-# SMTP and requires credentials from environment variables.
+# Use Brevo's API when configured; otherwise keep the existing SMTP/development
+# backend behavior.
+BREVO_API_KEY = os.getenv('BREVO_API_KEY', '').strip()
+BREVO_SENDER_EMAIL = os.getenv('BREVO_SENDER_EMAIL', '').strip()
 EMAIL_HOST = os.getenv('EMAIL_HOST', 'smtp.gmail.com' if not DEBUG else '')
 EMAIL_BACKEND = os.getenv(
     'EMAIL_BACKEND',
     (
-        'django.core.mail.backends.smtp.EmailBackend'
-        if EMAIL_HOST or not DEBUG
-        else 'django.core.mail.backends.console.EmailBackend'
+        'anymail.backends.brevo.EmailBackend'
+        if BREVO_API_KEY
+        else (
+            'django.core.mail.backends.smtp.EmailBackend'
+            if EMAIL_HOST or not DEBUG
+            else 'django.core.mail.backends.console.EmailBackend'
+        )
     ),
 )
+ANYMAIL = {'BREVO_API_KEY': BREVO_API_KEY}
+ANYMAIL_REQUESTS_TIMEOUT = int(os.getenv('EMAIL_API_TIMEOUT', '15'))
 EMAIL_PORT = int(os.getenv('EMAIL_PORT', '587'))
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'true').lower() in {'1', 'true', 'yes'}
 DEFAULT_FROM_EMAIL = os.getenv(
     'DEFAULT_FROM_EMAIL',
-    EMAIL_HOST_USER or 'webmaster@localhost',
+    BREVO_SENDER_EMAIL or EMAIL_HOST_USER or 'webmaster@localhost',
 )

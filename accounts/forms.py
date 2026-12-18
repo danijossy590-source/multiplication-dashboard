@@ -4,6 +4,24 @@ from .models import CustomUser, PlatformConference
 from .utils import generate_conference_room_url, normalize_call_url
 
 
+class SignupRecoveryForm(forms.Form):
+    username = forms.CharField(
+        max_length=150,
+        label='Username used during signup',
+        widget=forms.TextInput(attrs={
+            'autocomplete': 'username',
+            'class': 'mt-1 block w-full rounded-xl border border-slate-300 px-3 py-2',
+        }),
+    )
+    email = forms.EmailField(
+        label='Email used during signup',
+        widget=forms.EmailInput(attrs={
+            'autocomplete': 'email',
+            'class': 'mt-1 block w-full rounded-xl border border-slate-300 px-3 py-2',
+        }),
+    )
+
+
 class NormalizedURLField(forms.URLField):
     """URLField that automatically prepends https:// when a scheme is omitted."""
 

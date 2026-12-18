@@ -77,20 +77,17 @@ The **Pod learning space** supports leader announcements, prayer requests that c
 
 ## Account recovery email
 
-New accounts remain inactive until the user verifies their email. The verification link activates the account, and the login page includes a password-reset flow. Scheduling a Pod meeting emails its active members, leader, and assigned mentors individually; recipients without an email address are skipped. In local development, emails go to the Django console unless SMTP is configured. Production defaults to Gmail SMTP; without valid SMTP credentials, delivery fails and the app logs the error instead of silently treating console output as a sent email.
+New accounts remain inactive until the user verifies their email. The verification link activates the account, and the login page includes a password-reset flow. The landing page includes a signup-recovery form that matches the submitted username and email against an existing account. Matching inactive accounts appear in Django Admin under **Signup recovery requests**; an admin can approve a selected request to activate the account. If there is no match, the user receives signup instructions by email, and the request remains visible in Admin. Scheduling a Pod meeting emails its active members, leader, and assigned mentors individually; recipients without an email address are skipped. In local development, emails go to the Django console unless a provider is configured. Production can send through Brevo's HTTPS API, which is recommended when the host restricts outbound SMTP. Password-reset and other Django emails use the same configured backend.
 
-For free outbound email, configure a Gmail account's SMTP service in the deployment environment (or local `.env`):
+To use Brevo's API, create a v3 API key (not an SMTP key), add and verify a sender in Brevo, and configure the deployment environment:
 
 ```text
-EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
-EMAIL_HOST=smtp.gmail.com
-EMAIL_PORT=587
-EMAIL_HOST_USER=your-gmail-address@gmail.com
-EMAIL_HOST_PASSWORD=your-google-app-password
-EMAIL_USE_TLS=true
-DEFAULT_FROM_EMAIL=your-gmail-address@gmail.com
+EMAIL_BACKEND=anymail.backends.brevo.EmailBackend
+BREVO_API_KEY=your-brevo-v3-api-key
+DEFAULT_FROM_EMAIL=your-verified-sender@example.com
+EMAIL_API_TIMEOUT=15
 ```
 
-Enable 2-Step Verification on the Gmail account and create an App Password for the application; use that password instead of the account's normal password. Add these values to the production `.env` on the server (Docker Compose loads that file into the web container), never commit them, and restart/rebuild the web service after changing them. Gmail's SMTP use is subject to Google's account limits and terms; this setup has no email-provider subscription fee. Check spam folders when testing delivery. Password-reset emails use the same SMTP configuration.
+The sender address must exactly match a sender verified in Brevo. Set these values in the hosting provider's environment settings, never commit the API key, and redeploy after changing them. The API key is separate from the SMTP key. In Brevo, check the transactional email logs and the recipient's spam folder when testing delivery. `EMAIL_API_TIMEOUT` bounds the time Django waits for the API request.
 
-After setting the values, verify delivery from the deployed web container with `docker-compose exec -T web python manage.py sendtestemail your-address@example.com`. The configured Gmail account must be allowed to send, and the recipient should check spam if the test succeeds but the message is not in the inbox.
+If using SMTP instead, configure Django's standard `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, and `EMAIL_USE_TLS` settings. Some hosts restrict outbound SMTP; an API-based email backend avoids those SMTP ports.

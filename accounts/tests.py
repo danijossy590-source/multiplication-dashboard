@@ -2,12 +2,13 @@ import os
 from io import StringIO
 from unittest.mock import patch
 
+from anymail.exceptions import AnymailError
 from django.core.management import call_command
 from django.core import mail
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from accounts.models import CustomUser
+from accounts.models import CustomUser, SignupRecoveryRequest
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
@@ -135,6 +136,117 @@ class SignupRoleTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertFalse(CustomUser.objects.filter(username="attempted-admin").exists())
+
+    @patch("accounts.views.send_mail", side_effect=AnymailError("Brevo API unavailable"))
+    def test_signup_handles_brevo_api_failure(self, send_mail_mock):
+        response = self.client.post(
+            reverse("signup"),
+            {
+                "username": "api-failure",
+                "email": "api-failure@example.com",
+                "password1": "Strong-password-123!",
+                "password2": "Strong-password-123!",
+            },
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "We could not send the verification email.")
+        self.assertFalse(CustomUser.objects.filter(username="api-failure").exists())
+        send_mail_mock.assert_called_once()
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class SignupRecoveryTests(TestCase):
+    def test_landing_page_shows_signup_recovery_form(self):
+        response = self.client.get(reverse('landing'), secure=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Did your signup fail?')
+        self.assertContains(response, 'Username used during signup')
+        self.assertContains(response, 'Email used during signup')
+
+    def test_unmatched_request_is_recorded_and_signup_instructions_are_emailed(self):
+        response = self.client.post(
+            reverse('landing'),
+            {'username': 'retry-user', 'email': 'retry@example.com'},
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        recovery_request = SignupRecoveryRequest.objects.get(username='retry-user')
+        self.assertIsNone(recovery_request.matched_user)
+        self.assertEqual(
+            recovery_request.status,
+            SignupRecoveryRequest.Status.SIGNUP_EMAIL_SENT,
+        )
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['retry@example.com'])
+        self.assertIn('/accounts/signup/', mail.outbox[0].body)
+
+    def test_matching_inactive_account_is_queued_for_admin_approval(self):
+        user = CustomUser.objects.create_user(
+            username='recover-me',
+            email='recover@example.com',
+            password='Strong-password-123!',
+            is_active=False,
+        )
+
+        response = self.client.post(
+            reverse('landing'),
+            {'username': 'recover-me', 'email': 'recover@example.com'},
+            secure=True,
+        )
+
+        recovery_request = SignupRecoveryRequest.objects.get(username='recover-me')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(recovery_request.matched_user, user)
+        self.assertEqual(
+            recovery_request.status,
+            SignupRecoveryRequest.Status.PENDING_REVIEW,
+        )
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        self.assertEqual(mail.outbox, [])
+
+    def test_admin_can_approve_matching_recovery_request(self):
+        user = CustomUser.objects.create_user(
+            username='admin-approve-me',
+            email='approve@example.com',
+            password='Strong-password-123!',
+            is_active=False,
+        )
+        recovery_request = SignupRecoveryRequest.objects.create(
+            username=user.username,
+            email=user.email,
+            matched_user=user,
+        )
+        admin_user = CustomUser.objects.create_superuser(
+            username='recovery-admin',
+            email='admin@example.com',
+            password='Strong-password-123!',
+        )
+        self.client.force_login(admin_user)
+
+        response = self.client.post(
+            reverse('admin:accounts_signuprecoveryrequest_changelist'),
+            {
+                'action': 'approve_matched_requests',
+                '_selected_action': [str(recovery_request.pk)],
+            },
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        user.refresh_from_db()
+        recovery_request.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertEqual(
+            recovery_request.status,
+            SignupRecoveryRequest.Status.APPROVED,
+        )
+        self.assertEqual(recovery_request.reviewed_by, admin_user)
+        self.assertEqual(len(mail.outbox), 1)
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')

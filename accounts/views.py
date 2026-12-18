@@ -1,6 +1,8 @@
 import logging
 import smtplib
+from datetime import timedelta
 
+from anymail.exceptions import AnymailError
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib.auth.views import LoginView
@@ -11,8 +13,20 @@ from django.utils import formats, timezone
 from django.utils.encoding import force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from django.views.decorators.http import require_POST
-from .forms import CustomUserCreationForm, CustomUserChangeForm, ProfileForm, PlatformConferenceForm
-from .models import CustomUser, Mentorship, Notification, PlatformConference
+from .forms import (
+    CustomUserCreationForm,
+    CustomUserChangeForm,
+    ProfileForm,
+    PlatformConferenceForm,
+    SignupRecoveryForm,
+)
+from .models import (
+    CustomUser,
+    Mentorship,
+    Notification,
+    PlatformConference,
+    SignupRecoveryRequest,
+)
 from accounts.utils import notify_user
 from accounts.tokens import account_verification_token
 from pods.models import Pod
@@ -107,7 +121,72 @@ def admin_users(request):
 
 
 def landing_view(request):
-    return render(request, 'landing.html')
+    recovery_form = SignupRecoveryForm()
+    if request.method == 'POST':
+        recovery_form = SignupRecoveryForm(request.POST)
+        if recovery_form.is_valid():
+            username = recovery_form.cleaned_data['username']
+            email = recovery_form.cleaned_data['email']
+            recent_request = SignupRecoveryRequest.objects.filter(
+                email__iexact=email,
+                submitted_at__gte=timezone.now() - timedelta(minutes=10),
+            ).exists()
+            if not recent_request:
+                user = CustomUser.objects.filter(
+                    username=username,
+                    email__iexact=email,
+                ).first()
+                recovery_request = SignupRecoveryRequest.objects.create(
+                    username=username,
+                    email=email,
+                    matched_user=user,
+                    status=(
+                        SignupRecoveryRequest.Status.ALREADY_ACTIVE
+                        if user and user.is_active
+                        else SignupRecoveryRequest.Status.PENDING_REVIEW
+                    ),
+                )
+                if user and user.is_active:
+                    subject = 'Your Multiply account is already active'
+                    body = (
+                        f'Hello {username},\n\n'
+                        'An account with these details is already active. You can sign in here:\n'
+                        f'{request.build_absolute_uri(reverse("login"))}\n\n'
+                        'If you do not remember your password, request a reset here:\n'
+                        f'{request.build_absolute_uri(reverse("password_reset"))}'
+                    )
+                elif user:
+                    subject = None
+                    body = None
+                else:
+                    subject = 'Continue creating your Multiply account'
+                    body = (
+                        f'Hello {username},\n\n'
+                        'We could not find an incomplete signup matching the details you submitted. '
+                        'You can create your account again here:\n'
+                        f'{request.build_absolute_uri(reverse("signup"))}'
+                    )
+
+                if subject:
+                    try:
+                        send_mail(subject, body, None, [email], fail_silently=False)
+                    except (AnymailError, smtplib.SMTPException, OSError):
+                        logger.exception('Could not send signup-recovery email.')
+                        recovery_request.status = SignupRecoveryRequest.Status.EMAIL_FAILED
+                        recovery_request.save(update_fields=['status'])
+                    else:
+                        if user is None:
+                            recovery_request.status = SignupRecoveryRequest.Status.SIGNUP_EMAIL_SENT
+                            recovery_request.save(update_fields=['status'])
+
+            messages.success(
+                request,
+                'Your request was received. If an incomplete account matches, an admin will review it. '
+                'Otherwise, check your email for instructions to sign up again.',
+            )
+            return redirect('landing')
+
+    return render(request, 'landing.html', {'recovery_form': recovery_form})
 
 
 def register_view(request):
@@ -142,7 +221,7 @@ def register_view(request):
                     [user.email],
                     fail_silently=False,
                 )
-            except (smtplib.SMTPException, OSError):
+            except (AnymailError, smtplib.SMTPException, OSError):
                 logger.exception('Could not send account verification email.')
                 user.delete()
                 messages.error(

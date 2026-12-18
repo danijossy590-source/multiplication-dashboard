@@ -93,3 +93,42 @@ class PlatformConference(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class SignupRecoveryRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING_REVIEW = 'pending_review', 'Pending admin review'
+        SIGNUP_EMAIL_SENT = 'signup_email_sent', 'Signup instructions emailed'
+        EMAIL_FAILED = 'email_failed', 'Follow-up email failed'
+        APPROVED = 'approved', 'Approved'
+        ALREADY_ACTIVE = 'already_active', 'Account already active'
+
+    username = models.CharField(max_length=150)
+    email = models.EmailField()
+    matched_user = models.ForeignKey(
+        CustomUser,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='signup_recovery_requests',
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=Status.choices,
+        default=Status.PENDING_REVIEW,
+    )
+    submitted_at = models.DateTimeField(auto_now_add=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        CustomUser,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reviewed_signup_recovery_requests',
+    )
+
+    class Meta:
+        ordering = ['-submitted_at']
+
+    def __str__(self):
+        return f'{self.username} ({self.email}) - {self.get_status_display()}'

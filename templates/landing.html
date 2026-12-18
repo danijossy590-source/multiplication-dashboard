@@ -26,6 +26,30 @@
         </div>
     </section>
 
+    <section id="signup-recovery" class="site-card border border-amber-200 bg-amber-50/70 p-6 sm:p-8">
+        <p class="eyebrow text-amber-800">Signup help</p>
+        <h2 class="mt-1 text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">Did your signup fail?</h2>
+        <p class="mt-3 max-w-3xl text-sm leading-6 text-slate-700">
+            Enter the same username and email you used. If they match an inactive account, an admin can review and approve it. If there is no match, we will email instructions to sign up again. Do not enter your password.
+        </p>
+        <form method="post" action="{% url 'landing' %}#signup-recovery" class="mt-5 max-w-xl space-y-4">
+            {% csrf_token %}
+            <div>
+                <label for="{{ recovery_form.username.id_for_label }}" class="block text-sm font-semibold text-slate-800">{{ recovery_form.username.label }}</label>
+                {{ recovery_form.username }}
+                {% for error in recovery_form.username.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
+            </div>
+            <div>
+                <label for="{{ recovery_form.email.id_for_label }}" class="block text-sm font-semibold text-slate-800">{{ recovery_form.email.label }}</label>
+                {{ recovery_form.email }}
+                {% for error in recovery_form.email.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
+            </div>
+            <button type="submit" class="inline-flex items-center justify-center rounded-xl bg-indigo-800 px-5 py-3 font-semibold text-white hover:bg-indigo-900">
+                Request signup help
+            </button>
+        </form>
+    </section>
+
     <section class="site-card p-6 sm:p-8">
         <div class="flex items-center gap-4">
             <span class="icon-chip"><svg aria-hidden="true"><use href="#icon-target"></use></svg></span>
