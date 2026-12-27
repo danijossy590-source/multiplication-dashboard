@@ -20,7 +20,6 @@ from django.utils import timezone, formats
 from django.utils.dateparse import parse_date
 from django.utils.text import slugify
 from django.urls import reverse
-from django.views.decorators.clickjacking import xframe_options_sameorigin
 from django.views.decorators.http import require_POST
 from accounts.models import Notification
 from accounts.utils import notify_user
@@ -1464,7 +1463,6 @@ def pod_book_read_view(request, pod_id, book_id):
 
 
 @login_required
-@xframe_options_sameorigin
 def pod_book_read_file_view(request, pod_id, book_id):
     book = get_object_or_404(
         PodBook,

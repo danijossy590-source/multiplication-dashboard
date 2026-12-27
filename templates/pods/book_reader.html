@@ -71,16 +71,151 @@
                 {% endif %}
             </div>
 
-            <div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-                <iframe
-                    title="Reading {{ book.title }}, week {{ section.week_number }}"
-                    src="{{ reader_file_url }}#page={{ section.start_page }}"
-                    class="h-[70vh] min-h-[520px] w-full"
-                    loading="eager">
-                </iframe>
+            <div
+                id="pod-book-reader"
+                data-reader-url="{{ reader_file_url }}"
+                data-start-page="{{ section.start_page }}"
+                data-end-page="{{ section.end_page }}"
+                class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
+            >
+                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 p-3">
+                    <div class="flex items-center gap-2">
+                        <button type="button" data-page-step="-1" aria-label="Previous page" disabled class="rounded-md border border-gray-300 px-3 py-1.5 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50">
+                            Previous
+                        </button>
+                        <label for="reader-page-number" class="text-sm font-medium text-gray-700">Page</label>
+                        <input id="reader-page-number" type="number" min="{{ section.start_page }}" max="{{ section.end_page }}" value="{{ section.start_page }}" inputmode="numeric" disabled class="w-20 rounded-md border border-gray-300 px-2 py-1.5 text-center text-sm">
+                        <span class="text-sm text-gray-600">of <span data-page-count>...</span></span>
+                        <button type="button" data-page-step="1" aria-label="Next page" disabled class="rounded-md border border-gray-300 px-3 py-1.5 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50">
+                            Next
+                        </button>
+                    </div>
+                    <p id="reader-section-range" class="text-sm font-medium text-gray-600">
+                        Assigned pages {{ section.start_page }}-{{ section.end_page }}
+                    </p>
+                </div>
+                <div data-reader-pages role="region" aria-label="Book pages" class="flex h-[70vh] min-h-[520px] justify-center overflow-auto bg-slate-100 p-4">
+                    <div class="w-full">
+                        <p data-reader-status role="status" aria-live="polite" class="mb-3 text-center text-sm text-gray-600">
+                            Loading book pages...
+                        </p>
+                        <canvas data-reader-canvas role="img" aria-label="Book page" class="mx-auto hidden bg-white shadow-md"></canvas>
+                    </div>
+                </div>
             </div>
-            <p class="text-center text-xs text-gray-500">If the PDF does not display in your browser, use “Download original” above.</p>
+            <p class="text-center text-xs text-gray-500">The reader displays one page at a time. Use the page controls to read this week's assigned pages.</p>
         </section>
     </div>
 </div>
+
+<script type="module">
+    (() => {
+        const root = document.getElementById('pod-book-reader');
+        if (!root) {
+            return;
+        }
+
+        const status = root.querySelector('[data-reader-status]');
+        const canvas = root.querySelector('[data-reader-canvas]');
+        const pagesContainer = root.querySelector('[data-reader-pages]');
+        const pageCount = root.querySelector('[data-page-count]');
+        const pageInput = root.querySelector('#reader-page-number');
+        const previousButton = root.querySelector('[data-page-step="-1"]');
+        const nextButton = root.querySelector('[data-page-step="1"]');
+        const firstPage = Number(root.dataset.startPage);
+        const requestedLastPage = Number(root.dataset.endPage);
+        let pdfDocument;
+        let lastPage = requestedLastPage;
+        let currentPage = firstPage;
+        let isRendering = false;
+
+        const updateControls = () => {
+            pageInput.disabled = isRendering;
+            previousButton.disabled = isRendering || !pdfDocument || currentPage <= firstPage;
+            nextButton.disabled = isRendering || !pdfDocument || currentPage >= lastPage;
+        };
+
+        const showError = (error) => {
+            console.error('Unable to display the Pod book PDF.', error);
+            canvas.classList.add('hidden');
+            status.textContent = 'The book could not be displayed. Refresh the page or download the original file.';
+            previousButton.disabled = true;
+            nextButton.disabled = true;
+            pageInput.disabled = true;
+        };
+
+        const renderPage = async (pageNumber) => {
+            if (!pdfDocument || isRendering) {
+                return;
+            }
+
+            isRendering = true;
+            updateControls();
+            status.textContent = `Loading page ${pageNumber}...`;
+            canvas.classList.add('hidden');
+            try {
+                const page = await pdfDocument.getPage(pageNumber);
+                const baseViewport = page.getViewport({ scale: 1 });
+                const availableWidth = Math.max(1, pagesContainer.clientWidth - 32);
+                const scale = Math.min(1.5, availableWidth / baseViewport.width);
+                const viewport = page.getViewport({ scale });
+                const outputScale = Math.min(window.devicePixelRatio || 1, 2);
+                const context = canvas.getContext('2d', { alpha: false });
+
+                canvas.width = Math.floor(viewport.width * outputScale);
+                canvas.height = Math.floor(viewport.height * outputScale);
+                canvas.style.width = `${Math.floor(viewport.width)}px`;
+                canvas.style.height = `${Math.floor(viewport.height)}px`;
+                context.setTransform(outputScale, 0, 0, outputScale, 0, 0);
+
+                await page.render({ canvasContext: context, viewport }).promise;
+                currentPage = pageNumber;
+                pageInput.value = String(currentPage);
+                canvas.setAttribute('aria-label', `Book page ${currentPage}`);
+                canvas.classList.remove('hidden');
+                status.textContent = `Page ${currentPage} of ${pdfDocument.numPages}`;
+            } catch (error) {
+                showError(error);
+            } finally {
+                isRendering = false;
+                updateControls();
+            }
+        };
+
+        previousButton.addEventListener('click', () => renderPage(currentPage - 1));
+        nextButton.addEventListener('click', () => renderPage(currentPage + 1));
+        pageInput.addEventListener('change', () => {
+            const pageNumber = Number(pageInput.value);
+            if (!Number.isInteger(pageNumber) || pageNumber < firstPage || pageNumber > lastPage) {
+                pageInput.value = String(currentPage);
+                return;
+            }
+            renderPage(pageNumber);
+        });
+
+        const loadBook = async () => {
+            try {
+                const pdfJsBaseUrl = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/';
+                const pdfjsLib = await import(`${pdfJsBaseUrl}pdf.mjs`);
+                pdfjsLib.GlobalWorkerOptions.workerSrc = `${pdfJsBaseUrl}pdf.worker.mjs`;
+                const loadingTask = pdfjsLib.getDocument({
+                    url: root.dataset.readerUrl,
+                    withCredentials: true,
+                });
+                pdfDocument = await loadingTask.promise;
+                lastPage = Math.min(requestedLastPage, pdfDocument.numPages);
+                if (firstPage > lastPage) {
+                    throw new Error('The assigned section starts beyond the end of the PDF.');
+                }
+                pageCount.textContent = String(pdfDocument.numPages);
+                pageInput.max = String(lastPage);
+                await renderPage(firstPage);
+            } catch (error) {
+                showError(error);
+            }
+        };
+
+        loadBook();
+    })();
+</script>
 {% endblock %}
