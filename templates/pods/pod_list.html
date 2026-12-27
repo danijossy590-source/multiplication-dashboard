@@ -3,7 +3,12 @@
 {% block title %}My Pods | Multiply{% endblock %}
 
 {% block content %}
-<div class="space-y-8">
+<div
+    class="space-y-6"
+    data-tabs-root
+    data-tabs-storage-key="pods-list"
+    data-default-tab="{{ initial_tab }}"
+>
     <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
             <p class="eyebrow">Grow together</p>
@@ -24,106 +29,130 @@
         </div>
     </div>
 
-    <section class="site-card p-5 sm:p-6">
-        <div class="flex max-w-3xl items-start gap-4">
-            <span class="icon-chip"><svg aria-hidden="true"><use href="#icon-users"></use></svg></span>
-            <div class="min-w-0 flex-1">
-            <p class="eyebrow">Already have an invite?</p>
-            <h2 class="mt-1 text-lg font-bold text-slate-950">Join a Pod with an access code</h2>
-            <p class="mt-1 text-sm text-gray-600">Enter a code from a Pod admin or leader. You will join as a member.</p>
-            <form method="post" action="{% url 'pod_join' %}" class="mt-4 flex flex-col gap-3 sm:flex-row">
-                {% csrf_token %}
-                <div class="flex-1">{{ join_form.code }}</div>
-                <button type="submit" class="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-800 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-900"><svg class="h-4 w-4" aria-hidden="true"><use href="#icon-arrow-right"></use></svg>Join Pod</button>
-            </form>
-            </div>
+    <nav aria-label="Pod list sections" class="rounded-2xl border border-slate-200 bg-slate-100/80 p-1.5 shadow-sm">
+        <div role="tablist" aria-label="Pod list sections" class="flex gap-1.5 overflow-x-auto">
+            {% if is_admin %}
+            <a id="pods-tab-all" href="#pods-panel-all" role="tab" aria-controls="pods-panel-all" aria-selected="{% if initial_tab == 'all' %}true{% else %}false{% endif %}" tabindex="{% if initial_tab == 'all' %}0{% else %}-1{% endif %}" data-tab-target="pods-panel-all" data-tab-key="all" class="whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-semibold transition">All Pods<span class="ml-2 rounded-full bg-indigo-100 px-2 py-0.5 text-xs text-indigo-800">{{ all_pods|length }}</span></a>
+            {% else %}
+                {% if my_leading_pods %}
+                <a id="pods-tab-leading" href="#pods-panel-leading" role="tab" aria-controls="pods-panel-leading" aria-selected="{% if initial_tab == 'leading' %}true{% else %}false{% endif %}" tabindex="{% if initial_tab == 'leading' %}0{% else %}-1{% endif %}" data-tab-target="pods-panel-leading" data-tab-key="leading" class="whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-semibold transition">Leading<span class="ml-2 rounded-full bg-indigo-100 px-2 py-0.5 text-xs text-indigo-800">{{ my_leading_pods|length }}</span></a>
+                {% endif %}
+                {% if my_memberships %}
+                <a id="pods-tab-participating" href="#pods-panel-participating" role="tab" aria-controls="pods-panel-participating" aria-selected="{% if initial_tab == 'participating' %}true{% else %}false{% endif %}" tabindex="{% if initial_tab == 'participating' %}0{% else %}-1{% endif %}" data-tab-target="pods-panel-participating" data-tab-key="participating" class="whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-semibold transition">Participating<span class="ml-2 rounded-full bg-indigo-100 px-2 py-0.5 text-xs text-indigo-800">{{ my_memberships|length }}</span></a>
+                {% endif %}
+                {% if my_oversight_pods %}
+                <a id="pods-tab-oversight" href="#pods-panel-oversight" role="tab" aria-controls="pods-panel-oversight" aria-selected="{% if initial_tab == 'oversight' %}true{% else %}false{% endif %}" tabindex="{% if initial_tab == 'oversight' %}0{% else %}-1{% endif %}" data-tab-target="pods-panel-oversight" data-tab-key="oversight" class="whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-semibold transition">Oversight<span class="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-800">{{ my_oversight_pods|length }}</span></a>
+                {% endif %}
+            {% endif %}
+            <a id="pods-tab-join" href="#pods-panel-join" role="tab" aria-controls="pods-panel-join" aria-selected="{% if initial_tab == 'join' %}true{% else %}false{% endif %}" tabindex="{% if initial_tab == 'join' %}0{% else %}-1{% endif %}" data-tab-target="pods-panel-join" data-tab-key="join" class="whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-semibold transition">Join a Pod</a>
         </div>
-    </section>
+    </nav>
 
     {% if is_admin %}
-    <section>
-        <h2 class="mb-4 border-b pb-2 text-xl font-bold text-indigo-900">All Pods</h2>
+    <section id="pods-panel-all" role="tabpanel" aria-labelledby="pods-tab-all" tabindex="0" data-tab-panel="all">
+        <div class="mb-4">
+            <h2 class="text-xl font-bold text-indigo-950">All Pods</h2>
+            <p class="mt-1 text-sm text-slate-500">Review and manage every discipleship group.</p>
+        </div>
         {% if all_pods %}
         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             {% for pod in all_pods %}
             <article class="site-card site-card-hover p-5">
                 <div class="flex flex-wrap items-start justify-between gap-2">
                     <h3 class="text-lg font-bold text-indigo-900">{{ pod.name }}</h3>
-                    <span class="rounded bg-gray-100 px-2 py-1 text-xs font-semibold">{{ pod.get_status_display }}</span>
+                    <span class="rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold">{{ pod.get_status_display }}</span>
                 </div>
                 <p class="mt-2 text-sm text-gray-600">{{ pod.description|default:"No description."|truncatewords:15 }}</p>
                 <p class="mt-2 text-xs text-gray-500">Leader: {{ pod.leader.username }}</p>
-                <a href="{% url 'pod_detail' pod.id %}" class="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-indigo-700 hover:text-indigo-900">View pod<svg class="h-4 w-4" aria-hidden="true"><use href="#icon-arrow-right"></use></svg></a>
+                <a href="{% url 'pod_detail' pod.id %}" class="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-indigo-700 hover:text-indigo-900">View Pod<svg class="h-4 w-4" aria-hidden="true"><use href="#icon-arrow-right"></use></svg></a>
             </article>
             {% endfor %}
         </div>
         {% else %}
-        <p class="text-sm italic text-gray-500">No pods have been created yet.</p>
+        <div class="site-card p-8 text-center text-sm text-gray-500">No Pods have been created yet.</div>
         {% endif %}
     </section>
     {% else %}
-    <!--Pods i Lead-->
-    <section>
-        <h2 class="text-xl font-bold text-indigo-900 border-b pb-2 mb-4">Pods I Lead (Leader)</h2>
         {% if my_leading_pods %}
-        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {% for pod in my_leading_pods %}
-            <div class="site-card site-card-hover p-5">
-                <div class="flex justify-between items-start mb-2">
-                    <h3 class="font-bold text-lg text-indigo-900">{{ pod.name }}</h3>
-                    <span class="bg-indigo-100 text-indigo-800 text-xs px-2 py-1 rounded font-semibold">Leader</span>
-                </div>
-                <p class="text-sm text-gray-600 mb-4">{{ pod.description|default:"No description."|truncatewords:15 }}</p>
-                <a href="{% url 'pod_detail' pod.id %}" class="inline-flex items-center gap-2 text-indigo-700 font-semibold text-sm hover:text-indigo-900">View Pod Dashboard<svg class="h-4 w-4" aria-hidden="true"><use href="#icon-arrow-right"></use></svg></a>
+        <section id="pods-panel-leading" role="tabpanel" aria-labelledby="pods-tab-leading" tabindex="0" data-tab-panel="leading">
+            <div class="mb-4">
+                <h2 class="text-xl font-bold text-indigo-950">Pods I lead</h2>
+                <p class="mt-1 text-sm text-slate-500">Your groups and their leadership tools.</p>
             </div>
-            {% endfor %}
-        </div>
-    {% else %}
-        <p class="text-sm text-gray-500 italic">You are not leading any Pods Yet.</p>
-    {% endif %}
-    </section>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {% for pod in my_leading_pods %}
+                <article class="site-card site-card-hover p-5">
+                    <div class="flex items-start justify-between gap-3">
+                        <h3 class="text-lg font-bold text-indigo-900">{{ pod.name }}</h3>
+                        <span class="rounded-full bg-indigo-100 px-3 py-1 text-xs font-semibold text-indigo-800">Leader</span>
+                    </div>
+                    <p class="mt-2 text-sm text-gray-600">{{ pod.description|default:"No description."|truncatewords:18 }}</p>
+                    <a href="{% url 'pod_detail' pod.id %}" class="mt-4 inline-flex items-center gap-2 text-sm font-semibold text-indigo-700 hover:text-indigo-900">Open Pod dashboard<svg class="h-4 w-4" aria-hidden="true"><use href="#icon-arrow-right"></use></svg></a>
+                </article>
+                {% endfor %}
+            </div>
+        </section>
+        {% endif %}
 
-<!-- Pods I Belong To -->
-    <div>
-        <h2 class="text-xl font-bold text-gray-800 border-b pb-2 mb-4">Pods I Participate In (Disciple / Apprentice)</h2>
         {% if my_memberships %}
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <section id="pods-panel-participating" role="tabpanel" aria-labelledby="pods-tab-participating" tabindex="0" data-tab-panel="participating">
+            <div class="mb-4">
+                <h2 class="text-xl font-bold text-slate-950">Pods I participate in</h2>
+                <p class="mt-1 text-sm text-slate-500">Groups where you are a member or apprentice.</p>
+            </div>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {% for membership in my_memberships %}
-                    <div class="site-card site-card-hover p-5">
-                        <div class="flex justify-between items-start mb-2">
-                            <h3 class="font-bold text-lg text-gray-800">{{ membership.pod.name }}</h3>
-                            <span class="bg-gray-100 text-gray-700 text-xs px-2 py-1 rounded font-semibold">{{ membership.get_role_display }}</span>
-                        </div>
-                        <p class="text-xs text-gray-500 mb-2"><strong>Leader:</strong> {{ membership.pod.leader.username }}</p>
-                        <a href="{% url 'pod_detail' membership.pod.id %}" class="inline-flex items-center gap-2 text-indigo-700 font-semibold text-sm hover:text-indigo-900">Enter Pod<svg class="h-4 w-4" aria-hidden="true"><use href="#icon-arrow-right"></use></svg></a>
+                <article class="site-card site-card-hover p-5">
+                    <div class="flex items-start justify-between gap-3">
+                        <h3 class="text-lg font-bold text-gray-900">{{ membership.pod.name }}</h3>
+                        <span class="rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-700">{{ membership.get_role_display }}</span>
                     </div>
+                    <p class="mt-2 text-xs text-gray-500"><strong>Leader:</strong> {{ membership.pod.leader.username }}</p>
+                    <a href="{% url 'pod_detail' membership.pod.id %}" class="mt-4 inline-flex items-center gap-2 text-sm font-semibold text-indigo-700 hover:text-indigo-900">Enter Pod<svg class="h-4 w-4" aria-hidden="true"><use href="#icon-arrow-right"></use></svg></a>
+                </article>
                 {% endfor %}
             </div>
-        {% else %}
-            <p class="text-sm text-gray-500 italic">You are not a member of any other Pods.</p>
+        </section>
         {% endif %}
-    </div>
 
-    <!-- Pods I Oversee -->
-    <div>
-        <h2 class="text-xl font-bold text-emerald-900 border-b pb-2 mb-4">Apprentice Pods Under My Oversight</h2>
         {% if my_oversight_pods %}
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <section id="pods-panel-oversight" role="tabpanel" aria-labelledby="pods-tab-oversight" tabindex="0" data-tab-panel="oversight">
+            <div class="mb-4">
+                <h2 class="text-xl font-bold text-emerald-950">Apprentice Pods under my oversight</h2>
+                <p class="mt-1 text-sm text-slate-500">Read-only oversight for apprentice-led groups.</p>
+            </div>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {% for oversight in my_oversight_pods %}
-                    <div class="bg-emerald-50 p-5 rounded-lg border border-emerald-200">
-                        <div class="flex justify-between items-start mb-2">
-                            <h3 class="font-bold text-lg text-emerald-900">{{ oversight.apprentice_pod.name }}</h3>
-                            <span class="bg-emerald-200 text-emerald-800 text-xs px-2 py-1 rounded font-semibold">Mentor Oversight</span>
-                        </div>
-                        <p class="text-xs text-emerald-700 mb-2"><strong>Apprentice Leader:</strong> {{ oversight.apprentice_pod.leader.username }}</p>
-                        <a href="{% url 'pod_detail' oversight.apprentice_pod.id %}" class="text-emerald-800 font-semibold text-sm hover:underline">Read-Only View &rarr;</a>
+                <article class="site-card site-card-hover border-emerald-200 bg-emerald-50/70 p-5">
+                    <div class="flex items-start justify-between gap-3">
+                        <h3 class="text-lg font-bold text-emerald-950">{{ oversight.apprentice_pod.name }}</h3>
+                        <span class="rounded-full bg-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-800">Mentor oversight</span>
                     </div>
+                    <p class="mt-2 text-xs text-emerald-800"><strong>Apprentice leader:</strong> {{ oversight.apprentice_pod.leader.username }}</p>
+                    <a href="{% url 'pod_detail' oversight.apprentice_pod.id %}" class="mt-4 inline-flex items-center gap-2 text-sm font-semibold text-emerald-800 hover:underline">Read-only view<svg class="h-4 w-4" aria-hidden="true"><use href="#icon-arrow-right"></use></svg></a>
+                </article>
                 {% endfor %}
             </div>
-        {% else %}
-            <p class="text-sm text-gray-500 italic">You are not overseeing any apprentice pods currently.</p>
+        </section>
         {% endif %}
-    </div>
     {% endif %}
+
+    <section id="pods-panel-join" role="tabpanel" aria-labelledby="pods-tab-join" tabindex="0" data-tab-panel="join">
+        <div class="site-card p-5 sm:p-7">
+            <div class="flex max-w-3xl items-start gap-4">
+                <span class="icon-chip"><svg aria-hidden="true"><use href="#icon-users"></use></svg></span>
+                <div class="min-w-0 flex-1">
+                    <p class="eyebrow">Already have an invite?</p>
+                    <h2 class="mt-1 text-lg font-bold text-slate-950">Join a Pod with an access code</h2>
+                    <p class="mt-1 text-sm text-gray-600">Enter a code from a Pod mentor or admin. You will join as a member.</p>
+                    <form method="post" action="{% url 'pod_join' %}" class="mt-4 flex flex-col gap-3 sm:flex-row">
+                        {% csrf_token %}
+                        <div class="flex-1">{{ join_form.code }}</div>
+                        <button type="submit" class="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-800 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-900"><svg class="h-4 w-4" aria-hidden="true"><use href="#icon-arrow-right"></use></svg>Join Pod</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </section>
 </div>
 {% endblock %}

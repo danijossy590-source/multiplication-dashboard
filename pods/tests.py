@@ -154,12 +154,10 @@ class PodChatNotificationTests(TestCase):
 
 
 class PodBookSectioningTests(TestCase):
-    def test_chapter_headings_are_kept_together_in_weekly_sections(self):
+    def test_weekly_sections_are_balanced_without_extracting_page_text(self):
         pages = [
-            Mock(extract_text=Mock(return_value='Chapter 1: Foundations\nFirst chapter.')),
-            Mock(extract_text=Mock(return_value='First chapter continued.')),
-            Mock(extract_text=Mock(return_value='Chapter 2: Practice\nSecond chapter.')),
-            Mock(extract_text=Mock(return_value='Second chapter continued.')),
+            Mock(extract_text=Mock(side_effect=AssertionError('Page text should not be extracted.')))
+            for _ in range(4)
         ]
         with patch(
             'pods.books.PdfReader',
@@ -175,13 +173,13 @@ class PodBookSectioningTests(TestCase):
             [
                 {
                     'week_number': 1,
-                    'title': 'Chapter 1: Foundations',
+                    'title': 'Pages 1-2',
                     'start_page': 1,
                     'end_page': 2,
                 },
                 {
                     'week_number': 2,
-                    'title': 'Chapter 2: Practice',
+                    'title': 'Pages 3-4',
                     'start_page': 3,
                     'end_page': 4,
                 },
@@ -223,6 +221,8 @@ class PodPageTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Test Pod')
+        self.assertContains(response, 'role="tablist"')
+        self.assertContains(response, 'data-tab-key="participating"')
 
     def test_member_can_open_pod_detail(self):
         self.client.force_login(self.member)
@@ -234,6 +234,8 @@ class PodPageTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Pod Members')
+        self.assertContains(response, 'role="tablist"')
+        self.assertContains(response, 'data-tab-panel="members"')
 
     def test_admin_can_create_pod_with_leader_and_mentors(self):
         admin = CustomUser.objects.create_user(

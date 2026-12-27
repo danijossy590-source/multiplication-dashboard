@@ -159,6 +159,16 @@ def pod_list_view(request):
     my_oversight_pods = ApprenticeOversight.objects.filter(mentor=request.user)
     is_admin = request.user.is_staff or request.user.is_superuser
     can_create_pod = is_admin or request.user.role == 'mentor'
+    if is_admin:
+        initial_tab = 'all'
+    elif my_leading_pods.exists():
+        initial_tab = 'leading'
+    elif my_memberships.exists():
+        initial_tab = 'participating'
+    elif my_oversight_pods.exists():
+        initial_tab = 'oversight'
+    else:
+        initial_tab = 'join'
 
     context = {
         'my_leading_pods': my_leading_pods,
@@ -170,6 +180,7 @@ def pod_list_view(request):
         'is_admin': is_admin,
         'can_create_pod': can_create_pod,
         'can_launch_apprentice_pod': can_create_pod and my_leading_pods.exists(),
+        'initial_tab': initial_tab,
         'join_form': JoinPodForm(),
     }
     return render(request, 'pods/pod_list.html', context)
@@ -262,6 +273,26 @@ def pod_detail_view(request, pod_id):
         request.user.role == 'mentor'
         and (is_leader or pod.created_by_id == request.user.pk)
     )
+    initial_pod_tab = 'members'
+    if request.method == 'POST':
+        if 'assign_book' in request.POST or 'submit_book_review' in request.POST:
+            initial_pod_tab = 'reading'
+        elif 'save_daily_checkin' in request.POST:
+            initial_pod_tab = 'daily-life'
+        elif 'send_message' in request.POST:
+            initial_pod_tab = 'chat'
+        elif 'schedule_meeting' in request.POST:
+            initial_pod_tab = 'meetings'
+        elif any(
+            action in request.POST
+            for action in (
+                'save_pod_features',
+                'save_notification_preferences',
+                'toggle_daily_checkins',
+                'rotate_join_code',
+            )
+        ):
+            initial_pod_tab = 'settings'
 
     # Access security check
     if not user_has_pod_access(request.user, pod):
@@ -815,6 +846,7 @@ def pod_detail_view(request, pod_id):
 
     context = {
         'pod': pod,
+        'initial_pod_tab': initial_pod_tab,
         'members': members,
         'mentors': pod.mentors.select_related('mentor').all(),
         'chat_messages': pod.messages.select_related('author').all(),

@@ -193,6 +193,85 @@
 
     <script>
         (() => {
+            document.querySelectorAll('[data-tabs-root]').forEach((root) => {
+                const triggers = Array.from(root.querySelectorAll('[role="tab"][data-tab-target]'));
+                const panels = Array.from(root.querySelectorAll('[role="tabpanel"][data-tab-panel]'));
+                if (!triggers.length || !panels.length) {
+                    return;
+                }
+
+                const activate = (trigger, focus = false) => {
+                    const activePanelId = trigger.dataset.tabTarget;
+                    triggers.forEach((item) => {
+                        const isActive = item === trigger;
+                        item.setAttribute('aria-selected', String(isActive));
+                        item.tabIndex = isActive ? 0 : -1;
+                        item.classList.toggle('bg-white', isActive);
+                        item.classList.toggle('text-indigo-900', isActive);
+                        item.classList.toggle('shadow-sm', isActive);
+                        item.classList.toggle('ring-1', isActive);
+                        item.classList.toggle('ring-indigo-100', isActive);
+                        item.classList.toggle('text-slate-600', !isActive);
+                        item.classList.toggle('hover:bg-white', !isActive);
+                        item.classList.toggle('hover:text-indigo-800', !isActive);
+                    });
+                    panels.forEach((panel) => {
+                        panel.hidden = panel.id !== activePanelId;
+                    });
+                    if (focus) {
+                        trigger.focus();
+                    }
+                    try {
+                        window.localStorage.setItem(root.dataset.tabsStorageKey, activePanelId);
+                    } catch (error) {
+                        // Tab selection still works when browser storage is unavailable.
+                    }
+                };
+
+                let savedPanelId = '';
+                try {
+                    savedPanelId = window.localStorage.getItem(root.dataset.tabsStorageKey) || '';
+                } catch (error) {
+                    savedPanelId = '';
+                }
+                const initialTrigger = triggers.find(
+                    (trigger) => trigger.dataset.tabTarget === savedPanelId,
+                ) || triggers.find(
+                    (trigger) => trigger.dataset.tabKey === root.dataset.defaultTab,
+                ) || triggers.find((trigger) => trigger.dataset.tabTarget === root.dataset.defaultTab)
+                    || triggers[0];
+                activate(initialTrigger);
+
+                root.addEventListener('click', (event) => {
+                    const trigger = event.target.closest('[role="tab"][data-tab-target]');
+                    if (!trigger || !root.contains(trigger)) {
+                        return;
+                    }
+                    event.preventDefault();
+                    activate(trigger);
+                });
+                root.addEventListener('keydown', (event) => {
+                    const currentIndex = triggers.indexOf(event.target);
+                    if (currentIndex < 0) {
+                        return;
+                    }
+                    let nextIndex = currentIndex;
+                    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+                        nextIndex = (currentIndex + 1) % triggers.length;
+                    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+                        nextIndex = (currentIndex - 1 + triggers.length) % triggers.length;
+                    } else if (event.key === 'Home') {
+                        nextIndex = 0;
+                    } else if (event.key === 'End') {
+                        nextIndex = triggers.length - 1;
+                    } else {
+                        return;
+                    }
+                    event.preventDefault();
+                    activate(triggers[nextIndex], true);
+                });
+            });
+
             const navigationMenu = document.getElementById('primary-navigation-menu');
             const desktopNavigation = window.matchMedia('(min-width: 640px)');
             const syncNavigationMenu = () => {
