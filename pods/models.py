@@ -5,6 +5,9 @@ from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db.models import Q
 from django.utils import timezone
+from .storage import GoogleDriveStorage
+
+pod_book_storage = GoogleDriveStorage()
 
 class Pod(models.Model):
     """
@@ -473,8 +476,17 @@ class PodBook(models.Model):
     """A book assignment and reading schedule for a Pod."""
     pod = models.ForeignKey(Pod, on_delete=models.CASCADE, related_name='reading_books')
     title = models.CharField(max_length=200)
-    document = models.FileField(upload_to='pods/books/')
-    reader_pdf = models.FileField(upload_to='pods/books/readers/', blank=True)
+    document = models.FileField(
+        upload_to='pods/books/',
+        storage=pod_book_storage,
+        max_length=512,
+    )
+    reader_pdf = models.FileField(
+        upload_to='pods/books/readers/',
+        blank=True,
+        storage=pod_book_storage,
+        max_length=512,
+    )
     duration_weeks = models.PositiveSmallIntegerField(
         default=4,
         validators=[MinValueValidator(1), MaxValueValidator(52)],

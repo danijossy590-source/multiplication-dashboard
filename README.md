@@ -73,7 +73,15 @@ The creating Mentor, a Mentor leading the Pod, or an admin can share the Pod's r
 
 Pod leaders can assign a PDF or Word book to their Pod and set a reading schedule of up to 52 weeks. Pod participants can download the book, see who is on track or behind, and submit or update one review for each available week. Members, leaders, and participating mentors can comment on reviews and reply in threads. Assigning a new book starts a new schedule while retaining the previous assignment and its reviews. Pod-scoped courses and their lessons are available to Pod members from Curriculum, even before the course is published globally.
 
-On Render, uploaded books and other media must be stored on a persistent disk to survive deploys and restarts. Mount a disk at `/var/data` and set `MEDIA_ROOT=/var/data/media` in the web service environment. If an upload was already lost from ephemeral storage, its database record cannot restore the file; upload that book again after configuring persistent storage.
+Pod book originals and generated reader PDFs can use a private Google Drive folder instead of Render's ephemeral filesystem. Create a Google Cloud project, enable the Google Drive API, configure the OAuth consent screen, and create an OAuth client of type **Desktop app**. Add the Google account that owns the books as a test user while setting up the consent screen. Download its client JSON, then run:
+
+```powershell
+python manage.py authorize_google_drive "C:\path\to\client_secret.json"
+```
+
+Authorize the app in the browser that opens. The command creates a private `Multiply Pod Books` folder and writes the four required settings to `.google-drive.env`. Copy those settings into the Render web service environment and also set `GOOGLE_DRIVE_REQUIRED=True`, then delete the local `.google-drive.env` file. Never commit or share the OAuth client JSON or these environment values. Publish the OAuth consent screen to **Production** after setup; external apps left in Testing can have refresh tokens expire after seven days.
+
+After deploying the Drive storage code with those settings present, migrate existing book files that still exist locally with `python manage.py migrate_pod_books_to_drive`. Use `--dry-run` first to see which files are available. Files already lost from ephemeral storage must be re-uploaded; the database cannot reconstruct them. Google Drive is configured only for Pod book files; other app uploads still use local media storage.
 
 The **Pod learning space** supports leader announcements, prayer requests that can be shared with the Pod or kept between the author and leader, member-only/leader-visible weekly goals and reflections, and leader-managed links or study notes. Meeting pages include leader-recorded attendance, follow-up notes and assigned actions, plus Pod-visible comments; Pod lessons also support member discussion. Members can manage their in-app reminder preferences per Pod. Schedule `python manage.py send_pod_reminders` hourly at minute 0 in UTC to send meeting reminders during the 24 hours before a meeting and daily check-in prompts at 20:00 UTC. Reminder deliveries are deduplicated, so rerunning the command does not send duplicate reminders for the same meeting or day.
 

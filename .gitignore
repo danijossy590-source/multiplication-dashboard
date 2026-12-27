@@ -9,6 +9,10 @@ db.sqlite3-journal
 
 # Environment variables and secrets
 .env
+.google-drive.env
+get_token.py
+client_secret.json
+client_secret_*.json
 
 # Media and collected static files
 media/
