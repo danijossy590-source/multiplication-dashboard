@@ -310,7 +310,9 @@
             {% for week in book_weeks %}
             <article class="rounded-lg border border-gray-200 p-4">
                 <div class="flex flex-wrap items-baseline justify-between gap-2">
-                    <h4 class="font-semibold text-indigo-900">Week {{ week.number }}{% if week.section %}: {{ week.section.title }}{% endif %}</h4>
+                    <h4 class="font-semibold text-indigo-900">
+                        Week {{ week.number }}{% if week.section and week.section.title and not week.section_title_is_page_range %}: {{ week.section.title }}{% endif %}
+                    </h4>
                     <p class="text-xs text-gray-500">{{ week.reviewed_count }}/{{ members|length }} reviewed · Due {{ week.due_on|date:"M d, Y" }}</p>
                 </div>
                 {% if week.section %}

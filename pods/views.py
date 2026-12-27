@@ -20,6 +20,7 @@ from django.utils import timezone, formats
 from django.utils.dateparse import parse_date
 from django.utils.text import slugify
 from django.urls import reverse
+from django.views.decorators.clickjacking import xframe_options_sameorigin
 from django.views.decorators.http import require_POST
 from accounts.models import Notification
 from accounts.utils import notify_user
@@ -500,6 +501,10 @@ def pod_detail_view(request, pod_id):
                 'starts_on': book.started_on + timedelta(days=(week - 1) * 7),
                 'due_on': due_on,
                 'section': section,
+                'section_title_is_page_range': (
+                    section is not None
+                    and section.title == f'Pages {section.start_page}-{section.end_page}'
+                ),
                 'section_status': (
                     'complete'
                     if section_is_complete
@@ -1433,6 +1438,10 @@ def pod_book_read_view(request, pod_id, book_id):
         {
             'section': section_item,
             'is_complete': section_item.pk in progress_by_section,
+            'title_is_page_range': (
+                section_item.title
+                == f'Pages {section_item.start_page}-{section_item.end_page}'
+            ),
         }
         for section_item in sections
     ]
@@ -1442,6 +1451,9 @@ def pod_book_read_view(request, pod_id, book_id):
         'section': section,
         'week_sections': week_sections,
         'is_complete': section.pk in progress_by_section,
+        'section_title_is_page_range': (
+            section.title == f'Pages {section.start_page}-{section.end_page}'
+        ),
         'progress_percent': progress_percent,
         'can_review_book': user_can_participate_in_pod(request.user, book.pod),
         'reader_file_url': reverse(
@@ -1452,6 +1464,7 @@ def pod_book_read_view(request, pod_id, book_id):
 
 
 @login_required
+@xframe_options_sameorigin
 def pod_book_read_file_view(request, pod_id, book_id):
     book = get_object_or_404(
         PodBook,

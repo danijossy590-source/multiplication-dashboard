@@ -798,6 +798,12 @@ class PodPageTests(TestCase):
         self.assertTrue(book.reader_pdf)
 
         self.client.force_login(self.member)
+        pod_detail_response = self.client.get(
+            reverse('pod_detail', args=[self.pod.pk]),
+            secure=True,
+        )
+        self.assertEqual(pod_detail_response.status_code, 200)
+        self.assertNotContains(pod_detail_response, 'Week 1: Pages 1-2')
         reader_response = self.client.get(
             reverse('pod_book_read', args=[self.pod.pk, book.pk]),
             secure=True,
@@ -805,6 +811,17 @@ class PodPageTests(TestCase):
         self.assertEqual(reader_response.status_code, 200)
         self.assertContains(reader_response, 'Week 1')
         self.assertContains(reader_response, 'Mark section as read')
+        self.assertNotContains(reader_response, 'Read pages 1-2 (Pages 1-2)')
+        reader_file_response = self.client.get(
+            reverse('pod_book_read_file', args=[self.pod.pk, book.pk]),
+            secure=True,
+        )
+        try:
+            self.assertEqual(reader_file_response.status_code, 200)
+            self.assertEqual(reader_file_response['Content-Type'], 'application/pdf')
+            self.assertEqual(reader_file_response['X-Frame-Options'], 'SAMEORIGIN')
+        finally:
+            reader_file_response.close()
         progress_response = self.client.post(
             reverse(
                 'pod_book_section_progress',

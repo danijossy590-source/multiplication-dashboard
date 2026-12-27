@@ -11,7 +11,10 @@
         <div class="mt-2 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
                 <h1 class="text-2xl font-bold text-gray-900 sm:text-3xl">{{ book.title }}</h1>
-                <p class="mt-1 text-sm text-gray-600">Week {{ section.week_number }} of {{ book.duration_weeks }} · {{ section.title }} · Pages {{ section.start_page }}-{{ section.end_page }}</p>
+                <p class="mt-1 text-sm text-gray-600">
+                    Week {{ section.week_number }} of {{ book.duration_weeks }} · Pages {{ section.start_page }}-{{ section.end_page }}
+                    {% if section.title and not section_title_is_page_range %}· {{ section.title }}{% endif %}
+                </p>
             </div>
             <a href="{% url 'pod_book_file' pod.id book.id %}" class="inline-flex w-fit rounded-lg border border-indigo-700 px-4 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">Download original</a>
         </div>
@@ -38,7 +41,9 @@
                             <span class="text-sm font-semibold text-gray-900">Week {{ item.section.week_number }}</span>
                             {% if item.is_complete %}<span class="text-xs font-bold text-emerald-700">Read</span>{% endif %}
                         </span>
+                        {% if item.section.title and not item.title_is_page_range %}
                         <span class="mt-1 block text-xs text-gray-600">{{ item.section.title }}</span>
+                        {% endif %}
                         <span class="mt-1 block text-xs text-gray-500">Pages {{ item.section.start_page }}-{{ item.section.end_page }}</span>
                     </a>
                 </li>
@@ -50,7 +55,9 @@
             <div class="flex flex-col gap-3 rounded-xl bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
                 <div>
                     <h2 class="font-bold text-gray-900">This week's reading</h2>
-                    <p class="mt-1 text-sm text-gray-600">Read pages {{ section.start_page }}-{{ section.end_page }}{% if section.title %} ({{ section.title }}){% endif %}.</p>
+                    <p class="mt-1 text-sm text-gray-600">
+                        Read pages {{ section.start_page }}-{{ section.end_page }}{% if section.title and not section_title_is_page_range %} ({{ section.title }}){% endif %}.
+                    </p>
                 </div>
                 {% if can_review_book %}
                 <form method="post" action="{% url 'pod_book_section_progress' pod.id book.id section.id %}">
