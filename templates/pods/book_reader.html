@@ -138,7 +138,9 @@
         const showError = (error) => {
             console.error('Unable to display the Pod book PDF.', error);
             canvas.classList.add('hidden');
-            status.textContent = 'The book could not be displayed. Refresh the page or download the original file.';
+            status.textContent = error instanceof Error
+                ? error.message
+                : 'The book could not be displayed. Refresh the page or download the original file.';
             previousButton.disabled = true;
             nextButton.disabled = true;
             pageInput.disabled = true;
@@ -198,10 +200,28 @@
                 const pdfJsBaseUrl = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/';
                 const pdfjsLib = await import(`${pdfJsBaseUrl}pdf.mjs`);
                 pdfjsLib.GlobalWorkerOptions.workerSrc = `${pdfJsBaseUrl}pdf.worker.mjs`;
-                const loadingTask = pdfjsLib.getDocument({
-                    url: root.dataset.readerUrl,
-                    withCredentials: true,
+                const response = await fetch(root.dataset.readerUrl, {
+                    credentials: 'same-origin',
+                    headers: { Accept: 'application/pdf' },
                 });
+                if (response.redirected) {
+                    throw new Error('Your sign-in session expired. Sign in again, then reopen the book.');
+                }
+                if (response.status === 404) {
+                    throw new Error('The book file is missing from storage. Ask the Pod leader to re-upload it.');
+                }
+                if (response.status === 403) {
+                    throw new Error('Your account is not allowed to read this Pod book. Contact the Pod leader.');
+                }
+                if (!response.ok) {
+                    throw new Error(`The PDF request failed with HTTP ${response.status}. Refresh or download the original file.`);
+                }
+                const contentType = response.headers.get('Content-Type') || '';
+                if (!contentType.toLowerCase().includes('application/pdf')) {
+                    throw new Error('The server did not return a PDF. Refresh the page or ask the Pod mentor to reassign the book.');
+                }
+                const pdfData = new Uint8Array(await response.arrayBuffer());
+                const loadingTask = pdfjsLib.getDocument({ data: pdfData });
                 pdfDocument = await loadingTask.promise;
                 lastPage = Math.min(requestedLastPage, pdfDocument.numPages);
                 if (firstPage > lastPage) {

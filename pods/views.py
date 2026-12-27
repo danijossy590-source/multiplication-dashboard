@@ -15,7 +15,7 @@ from django.core.files.base import ContentFile
 from django.core.mail import send_mass_mail
 from django.db import transaction
 from django.db.models import Q
-from django.http import FileResponse, Http404, HttpResponseForbidden
+from django.http import FileResponse, Http404, HttpResponseForbidden, HttpResponseNotFound
 from django.utils import timezone, formats
 from django.utils.dateparse import parse_date
 from django.utils.text import slugify
@@ -1352,6 +1352,11 @@ def pod_book_file_view(request, pod_id, book_id):
         return HttpResponseForbidden('You do not have permission to access this Pod book.')
     if not book.pod.book_club_enabled:
         return HttpResponseForbidden('The book club feature is disabled for this Pod.')
+    if (
+        not book.document
+        or not book.document.storage.exists(book.document.name)
+    ):
+        raise Http404('The original book file is not available. Ask a Pod leader to re-upload it.')
     return FileResponse(
         book.document.open('rb'),
         as_attachment=True,
@@ -1360,21 +1365,43 @@ def pod_book_file_view(request, pod_id, book_id):
 
 
 def _ensure_book_reader(book):
-    if book.reader_pdf and book.sections.exists():
+    reader_is_available = (
+        bool(book.reader_pdf)
+        and book.reader_pdf.storage.exists(book.reader_pdf.name)
+    )
+    if reader_is_available and book.sections.exists():
         return
 
-    book.document.open('rb')
+    source_file = book.reader_pdf if reader_is_available else book.document
+    if (
+        not source_file
+        or not source_file.storage.exists(source_file.name)
+    ):
+        raise PodBookDocumentError(
+            'The uploaded book file is missing from storage. Re-upload the book to restore reading.'
+        )
+
+    try:
+        source_file.open('rb')
+    except OSError as error:
+        raise PodBookDocumentError(
+            'The uploaded book file could not be opened. Re-upload the book to restore reading.'
+        ) from error
     try:
         pdf_content, section_plan = prepare_book_document(
-            book.document,
+            source_file,
             book.duration_weeks,
         )
     finally:
-        book.document.close()
+        source_file.close()
 
     with transaction.atomic():
         locked_book = PodBook.objects.select_for_update().get(pk=book.pk)
-        if not locked_book.reader_pdf:
+        reader_is_available = (
+            bool(locked_book.reader_pdf)
+            and locked_book.reader_pdf.storage.exists(locked_book.reader_pdf.name)
+        )
+        if not reader_is_available:
             if Path(locked_book.document.name).suffix.lower() == '.pdf':
                 locked_book.reader_pdf.name = locked_book.document.name
                 locked_book.save(update_fields=['reader_pdf'])
@@ -1474,8 +1501,12 @@ def pod_book_read_file_view(request, pod_id, book_id):
         return HttpResponseForbidden('You do not have permission to read this Pod book.')
     if not book.pod.book_club_enabled:
         return HttpResponseForbidden('The book club feature is disabled for this Pod.')
+    try:
+        _ensure_book_reader(book)
+    except PodBookDocumentError as error:
+        return HttpResponseNotFound(str(error))
     if not book.reader_pdf:
-        return HttpResponseForbidden('The in-browser book reader is not prepared yet.')
+        return HttpResponseNotFound('The in-browser book reader is not prepared yet.')
     return FileResponse(
         book.reader_pdf.open('rb'),
         as_attachment=False,

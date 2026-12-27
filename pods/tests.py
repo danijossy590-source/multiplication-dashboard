@@ -813,6 +813,8 @@ class PodPageTests(TestCase):
         self.assertContains(reader_response, 'Mark section as read')
         self.assertContains(reader_response, 'id="pod-book-reader"')
         self.assertContains(reader_response, 'data-reader-status')
+        self.assertContains(reader_response, 'fetch(root.dataset.readerUrl')
+        self.assertContains(reader_response, 'Your sign-in session expired.')
         self.assertNotContains(reader_response, '<iframe')
         self.assertNotContains(reader_response, 'Read pages 1-2 (Pages 1-2)')
         reader_file_response = self.client.get(
@@ -839,6 +841,71 @@ class PodPageTests(TestCase):
                 user=self.member,
             ).exists()
         )
+
+    def test_missing_generated_reader_pdf_is_rebuilt_from_original_book(self):
+        media_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(media_directory.cleanup)
+        settings_override = override_settings(MEDIA_ROOT=media_directory.name)
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+        book = PodBook.objects.create(
+            pod=self.pod,
+            title='A Converted Book',
+            document=SimpleUploadedFile('converted-book.docx', b'word-document'),
+            duration_weeks=4,
+            assigned_by=self.leader,
+        )
+        self.client.force_login(self.member)
+        with patch('pods.books.convert_word_document', return_value=(make_pdf(4), None)):
+            first_response = self.client.get(
+                reverse('pod_book_read', args=[self.pod.pk, book.pk]),
+                secure=True,
+            )
+            self.assertEqual(first_response.status_code, 200)
+            book.refresh_from_db()
+            old_reader_name = book.reader_pdf.name
+            self.assertTrue(book.reader_pdf.storage.exists(old_reader_name))
+
+            book.reader_pdf.storage.delete(old_reader_name)
+            second_response = self.client.get(
+                reverse('pod_book_read', args=[self.pod.pk, book.pk]),
+                secure=True,
+            )
+
+        self.assertEqual(second_response.status_code, 200)
+        book.refresh_from_db()
+        self.assertNotEqual(book.reader_pdf.name, old_reader_name)
+        self.assertTrue(book.reader_pdf.storage.exists(book.reader_pdf.name))
+
+    def test_reader_endpoint_reports_a_missing_original_file(self):
+        media_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(media_directory.cleanup)
+        settings_override = override_settings(MEDIA_ROOT=media_directory.name)
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+        book = PodBook.objects.create(
+            pod=self.pod,
+            title='A Missing Book',
+            document=SimpleUploadedFile(
+                'missing-book.pdf',
+                make_pdf(1),
+                content_type='application/pdf',
+            ),
+            duration_weeks=1,
+            assigned_by=self.leader,
+        )
+        book.reader_pdf.name = book.document.name
+        book.save(update_fields=['reader_pdf'])
+        book.document.storage.delete(book.document.name)
+        self.client.force_login(self.member)
+
+        response = self.client.get(
+            reverse('pod_book_read_file', args=[self.pod.pk, book.pk]),
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertContains(response, 'missing from storage', status_code=404)
 
     def test_weekly_reviews_are_unique_editable_and_cannot_be_submitted_early(self):
         media_directory = tempfile.TemporaryDirectory()
