@@ -1,4 +1,7 @@
+import hashlib
 import logging
+import os
+import re
 import smtplib
 import uuid
 import calendar
@@ -15,7 +18,14 @@ from django.core.files.base import ContentFile
 from django.core.mail import send_mass_mail
 from django.db import transaction
 from django.db.models import Q
-from django.http import FileResponse, Http404, HttpResponseForbidden, HttpResponseNotFound
+from django.http import (
+    FileResponse,
+    Http404,
+    HttpResponse,
+    HttpResponseForbidden,
+    HttpResponseNotFound,
+    HttpResponseNotModified,
+)
 from django.utils import timezone, formats
 from django.utils.dateparse import parse_date
 from django.utils.text import slugify
@@ -25,7 +35,12 @@ from accounts.models import Notification
 from accounts.utils import notify_user
 from config.confirmations import render_confirmation
 from curriculum.models import Lesson
-from .books import PodBookDocumentError, prepare_book_document
+from .books import (
+    PodBookDocumentError,
+    get_cached_section_pdf_path,
+    get_or_create_section_pdf_path,
+    prepare_book_document,
+)
 from .models import (
     ApprenticeOversight,
     Pod,
@@ -891,6 +906,11 @@ def pod_detail_view(request, pod_id):
         'book_completion_percent': book_completion_percent,
         'available_week_count': available_week_count,
         'can_manage_book': can_manage_members,
+        'can_delete_book': (
+            book is not None
+            and is_leader
+            and book.assigned_by_id == request.user.pk
+        ),
         'can_review_book': can_participate,
     }
     return render(request, 'pods/pod_detail.html', context)
@@ -1364,6 +1384,51 @@ def pod_book_file_view(request, pod_id, book_id):
     )
 
 
+@login_required
+@require_POST
+def pod_book_delete_view(request, pod_id, book_id):
+    pod = get_object_or_404(Pod, pk=pod_id)
+    if pod.leader_id != request.user.pk:
+        return HttpResponseForbidden('Only this Pod leader can delete their uploaded book.')
+
+    book = get_object_or_404(
+        PodBook,
+        pk=book_id,
+        pod=pod,
+        is_current=True,
+    )
+    if book.assigned_by_id != request.user.pk:
+        return HttpResponseForbidden('You can only delete a book you uploaded.')
+
+    if request.POST.get('confirm_action') != 'yes':
+        return render_confirmation(
+            request,
+            title=f'Delete "{book.title}"?',
+            message=(
+                'This permanently deletes the book, its reading schedule, completion '
+                'progress, weekly reviews, and review comments. This action cannot be undone.'
+            ),
+            confirm_label='Delete book permanently',
+            cancel_url=reverse('pod_detail', args=[pod.pk]),
+        )
+
+    files = {
+        field.name: field.storage
+        for field in (book.document, book.reader_pdf)
+        if field
+    }
+    book_title = book.title
+    with transaction.atomic():
+        book.delete()
+
+    for name, storage in files.items():
+        if not PodBook.objects.filter(Q(document=name) | Q(reader_pdf=name)).exists():
+            storage.delete(name)
+
+    messages.success(request, f"'{book_title}' and its reading data were deleted.")
+    return redirect('pod_detail', pod_id=pod.pk)
+
+
 def _ensure_book_reader(book):
     reader_is_available = (
         bool(book.reader_pdf)
@@ -1424,6 +1489,86 @@ def _ensure_book_reader(book):
         book.refresh_from_db()
 
 
+_BYTE_RANGE_RE = re.compile(r'^bytes=(\d*)-(\d*)$')
+
+
+def _parse_byte_range(range_header, file_size):
+    """Parse a single HTTP byte range header into (start, end), or None if invalid."""
+    match = _BYTE_RANGE_RE.match(range_header.strip())
+    if not match or file_size <= 0:
+        return None
+    start_str, end_str = match.groups()
+    if not start_str:
+        return None
+    start = int(start_str)
+    end = int(end_str) if end_str else file_size - 1
+    if start < 0 or end < start or start >= file_size:
+        return None
+    return start, min(end, file_size - 1)
+
+
+def _get_file_size(file_handle):
+    try:
+        return os.fstat(file_handle.fileno()).st_size
+    except (OSError, ValueError, AttributeError):
+        current_pos = file_handle.tell()
+        file_handle.seek(0, os.SEEK_END)
+        size = file_handle.tell()
+        file_handle.seek(current_pos)
+        return size
+
+
+def _build_pdf_response(request, file_handle, filename, etag, is_sliced):
+    """Build a cacheable PDF response with optional HTTP 206 Range streaming."""
+    file_size = _get_file_size(file_handle)
+    cache_control = 'private, max-age=86400'
+    sliced_flag = '1' if is_sliced else '0'
+    range_header = request.META.get('HTTP_RANGE', '').strip()
+
+    if range_header:
+        parsed_range = _parse_byte_range(range_header, file_size)
+        if parsed_range is None:
+            file_handle.close()
+            response = HttpResponse(status=416)
+            response['Content-Range'] = f'bytes */{file_size}'
+            response['Accept-Ranges'] = 'bytes'
+            response['ETag'] = etag
+            response['Cache-Control'] = cache_control
+            response['X-Book-Section-Sliced'] = sliced_flag
+            return response
+
+        start, end = parsed_range
+        length = end - start + 1
+        try:
+            file_handle.seek(start)
+            chunk = file_handle.read(length)
+        finally:
+            file_handle.close()
+
+        response = HttpResponse(chunk, status=206, content_type='application/pdf')
+        response['Content-Range'] = f'bytes {start}-{end}/{file_size}'
+        response['Content-Length'] = str(len(chunk))
+        response['Content-Disposition'] = f'inline; filename="{filename}"'
+        response['Accept-Ranges'] = 'bytes'
+        response['ETag'] = etag
+        response['Cache-Control'] = cache_control
+        response['X-Book-Section-Sliced'] = sliced_flag
+        return response
+
+    response = FileResponse(
+        file_handle,
+        as_attachment=False,
+        filename=filename,
+        content_type='application/pdf',
+    )
+    response['Content-Length'] = str(file_size)
+    response['Accept-Ranges'] = 'bytes'
+    response['ETag'] = etag
+    response['Cache-Control'] = cache_control
+    response['X-Book-Section-Sliced'] = sliced_flag
+    return response
+
+
 @login_required
 def pod_book_read_view(request, pod_id, book_id):
     book = get_object_or_404(
@@ -1458,6 +1603,7 @@ def pod_book_read_view(request, pod_id, book_id):
         )
     }
     sections = list(book.sections.all())
+    total_pages = max((item.end_page for item in sections), default=section.end_page)
     completed_count = sum(section_item.pk in progress_by_section for section_item in sections)
     progress_percent = completed_count * 100 // len(sections) if sections else 0
     week_sections = [
@@ -1475,6 +1621,7 @@ def pod_book_read_view(request, pod_id, book_id):
         'pod': book.pod,
         'book': book,
         'section': section,
+        'total_pages': total_pages,
         'week_sections': week_sections,
         'is_complete': section.pk in progress_by_section,
         'section_title_is_page_range': (
@@ -1482,9 +1629,9 @@ def pod_book_read_view(request, pod_id, book_id):
         ),
         'progress_percent': progress_percent,
         'can_review_book': user_can_participate_in_pod(request.user, book.pod),
-        'reader_file_url': reverse(
-            'pod_book_read_file',
-            args=[book.pod_id, book.pk],
+        'reader_file_url': (
+            f"{reverse('pod_book_read_file', args=[book.pod_id, book.pk])}"
+            f"?week={section.week_number}"
         ),
     })
 
@@ -1507,11 +1654,64 @@ def pod_book_read_file_view(request, pod_id, book_id):
         return HttpResponseNotFound(str(error))
     if not book.reader_pdf:
         return HttpResponseNotFound('The in-browser book reader is not prepared yet.')
-    return FileResponse(
+
+    week_param = request.GET.get('week', '').strip()
+    if week_param:
+        if not week_param.isdecimal():
+            raise Http404('That reading week does not exist.')
+        section = get_object_or_404(
+            PodBookSection.objects.filter(book=book),
+            week_number=int(week_param),
+        )
+        etag_seed = (
+            f'{book.pk}:{book.reader_pdf.name}:w{section.week_number}:'
+            f'{section.start_page}-{section.end_page}'
+        )
+    else:
+        section = None
+        etag_seed = f'{book.pk}:{book.reader_pdf.name}:full'
+
+    etag = f'"{hashlib.sha256(etag_seed.encode("utf-8")).hexdigest()[:24]}"'
+    if_none_match = request.META.get('HTTP_IF_NONE_MATCH', '').strip()
+    if if_none_match:
+        candidates = [item.strip() for item in if_none_match.split(',')]
+        if etag in candidates or '*' in candidates:
+            response = HttpResponseNotModified()
+            response['ETag'] = etag
+            response['Cache-Control'] = 'private, max-age=86400'
+            return response
+
+    base_filename = Path(book.reader_pdf.name).name
+    if section is not None:
+        cache_key = f'{book.pk}:{book.reader_pdf.name}'
+        section_path = get_cached_section_pdf_path(
+            cache_key,
+            section.start_page,
+            section.end_page,
+        )
+        if section_path is None:
+            with book.reader_pdf.open('rb') as source_handle:
+                section_path = get_or_create_section_pdf_path(
+                    source_handle,
+                    cache_key,
+                    section.start_page,
+                    section.end_page,
+                )
+        if section_path is not None:
+            return _build_pdf_response(
+                request,
+                open(section_path, 'rb'),
+                f'week-{section.week_number}-{base_filename}',
+                etag,
+                is_sliced=True,
+            )
+
+    return _build_pdf_response(
+        request,
         book.reader_pdf.open('rb'),
-        as_attachment=False,
-        filename=Path(book.reader_pdf.name).name,
-        content_type='application/pdf',
+        base_filename,
+        etag,
+        is_sliced=False,
     )
 
 

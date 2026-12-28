@@ -76,6 +76,7 @@
                 data-reader-url="{{ reader_file_url }}"
                 data-start-page="{{ section.start_page }}"
                 data-end-page="{{ section.end_page }}"
+                data-total-pages="{{ total_pages }}"
                 class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
             >
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 p-3">
@@ -124,15 +125,26 @@
         const nextButton = root.querySelector('[data-page-step="1"]');
         const firstPage = Number(root.dataset.startPage);
         const requestedLastPage = Number(root.dataset.endPage);
+        const configuredTotalPages = Number(root.dataset.totalPages) || 0;
+        const maxCachedPages = 8;
+        const pageCache = new Map();
+        const pendingRenders = new Map();
         let pdfDocument;
+        let isSectionSliced = false;
+        let totalBookPages = configuredTotalPages;
         let lastPage = requestedLastPage;
         let currentPage = firstPage;
-        let isRendering = false;
+        let hasRenderedOnce = false;
+        let renderToken = 0;
+        let lastContainerWidth = 0;
+        let resizeTimer = null;
+
+        const toPdfPage = (bookPage) => (isSectionSliced ? (bookPage - firstPage + 1) : bookPage);
 
         const updateControls = () => {
-            pageInput.disabled = isRendering;
-            previousButton.disabled = isRendering || !pdfDocument || currentPage <= firstPage;
-            nextButton.disabled = isRendering || !pdfDocument || currentPage >= lastPage;
+            pageInput.disabled = !pdfDocument;
+            previousButton.disabled = !pdfDocument || currentPage <= firstPage;
+            nextButton.disabled = !pdfDocument || currentPage >= lastPage;
         };
 
         const showError = (error) => {
@@ -146,41 +158,151 @@
             pageInput.disabled = true;
         };
 
-        const renderPage = async (pageNumber) => {
-            if (!pdfDocument || isRendering) {
-                return;
+        const getCachedPage = (bookPageNumber) => {
+            if (!pageCache.has(bookPageNumber)) {
+                return null;
+            }
+            const entry = pageCache.get(bookPageNumber);
+            pageCache.delete(bookPageNumber);
+            pageCache.set(bookPageNumber, entry);
+            return entry;
+        };
+
+        const setCachedPage = (bookPageNumber, entry) => {
+            if (pageCache.has(bookPageNumber)) {
+                pageCache.delete(bookPageNumber);
+            }
+            pageCache.set(bookPageNumber, entry);
+            while (pageCache.size > maxCachedPages) {
+                const oldestKey = pageCache.keys().next().value;
+                pageCache.delete(oldestKey);
+            }
+        };
+
+        const renderPageToBuffer = (bookPageNumber) => {
+            const cached = getCachedPage(bookPageNumber);
+            if (cached) {
+                return Promise.resolve(cached);
+            }
+            if (pendingRenders.has(bookPageNumber)) {
+                return pendingRenders.get(bookPageNumber);
             }
 
-            isRendering = true;
-            updateControls();
-            status.textContent = `Loading page ${pageNumber}...`;
-            canvas.classList.add('hidden');
-            try {
-                const page = await pdfDocument.getPage(pageNumber);
+            const renderPromise = (async () => {
+                const page = await pdfDocument.getPage(toPdfPage(bookPageNumber));
                 const baseViewport = page.getViewport({ scale: 1 });
                 const availableWidth = Math.max(1, pagesContainer.clientWidth - 32);
                 const scale = Math.min(1.5, availableWidth / baseViewport.width);
                 const viewport = page.getViewport({ scale });
-                const outputScale = Math.min(window.devicePixelRatio || 1, 2);
-                const context = canvas.getContext('2d', { alpha: false });
+                const maxDpr = window.innerWidth < 640 ? 1.5 : 2;
+                const outputScale = Math.min(window.devicePixelRatio || 1, maxDpr);
 
-                canvas.width = Math.floor(viewport.width * outputScale);
-                canvas.height = Math.floor(viewport.height * outputScale);
-                canvas.style.width = `${Math.floor(viewport.width)}px`;
-                canvas.style.height = `${Math.floor(viewport.height)}px`;
-                context.setTransform(outputScale, 0, 0, outputScale, 0, 0);
+                const offscreen = document.createElement('canvas');
+                offscreen.width = Math.floor(viewport.width * outputScale);
+                offscreen.height = Math.floor(viewport.height * outputScale);
+                const offscreenContext = offscreen.getContext('2d', { alpha: false });
+                offscreenContext.setTransform(outputScale, 0, 0, outputScale, 0, 0);
 
-                await page.render({ canvasContext: context, viewport }).promise;
-                currentPage = pageNumber;
-                pageInput.value = String(currentPage);
-                canvas.setAttribute('aria-label', `Book page ${currentPage}`);
-                canvas.classList.remove('hidden');
-                status.textContent = `Page ${currentPage} of ${pdfDocument.numPages}`;
+                await page.render({ canvasContext: offscreenContext, viewport }).promise;
+
+                const entry = {
+                    canvas: offscreen,
+                    width: offscreen.width,
+                    height: offscreen.height,
+                    cssWidth: `${Math.floor(viewport.width)}px`,
+                    cssHeight: `${Math.floor(viewport.height)}px`,
+                };
+                setCachedPage(bookPageNumber, entry);
+                return entry;
+            })().finally(() => {
+                pendingRenders.delete(bookPageNumber);
+            });
+
+            pendingRenders.set(bookPageNumber, renderPromise);
+            return renderPromise;
+        };
+
+        const paintBuffer = (entry, bookPageNumber) => {
+            const context = canvas.getContext('2d', { alpha: false });
+            canvas.width = entry.width;
+            canvas.height = entry.height;
+            canvas.style.width = entry.cssWidth;
+            canvas.style.height = entry.cssHeight;
+            context.setTransform(1, 0, 0, 1, 0, 0);
+            context.drawImage(entry.canvas, 0, 0);
+
+            currentPage = bookPageNumber;
+            hasRenderedOnce = true;
+            pageInput.value = String(currentPage);
+            canvas.setAttribute('aria-label', `Book page ${currentPage}`);
+            canvas.classList.remove('hidden');
+            status.textContent = `Page ${currentPage} of ${totalBookPages}`;
+            updateControls();
+        };
+
+        const scheduleIdle = (callback) => {
+            if (typeof window.requestIdleCallback === 'function') {
+                window.requestIdleCallback(callback, { timeout: 250 });
+            } else {
+                window.setTimeout(callback, 40);
+            }
+        };
+
+        const prefetchAdjacent = (bookPageNumber) => {
+            if (!pdfDocument) {
+                return;
+            }
+            const targets = [];
+            if (bookPageNumber + 1 <= lastPage) {
+                targets.push(bookPageNumber + 1);
+            }
+            if (bookPageNumber - 1 >= firstPage) {
+                targets.push(bookPageNumber - 1);
+            }
+            for (const target of targets) {
+                if (pageCache.has(target) || pendingRenders.has(target)) {
+                    continue;
+                }
+                scheduleIdle(() => {
+                    if (pdfDocument && !pageCache.has(target) && !pendingRenders.has(target)) {
+                        renderPageToBuffer(target).catch(() => {});
+                    }
+                });
+            }
+        };
+
+        const renderPage = async (pageNumber) => {
+            if (!pdfDocument || pageNumber < firstPage || pageNumber > lastPage) {
+                return;
+            }
+
+            const token = ++renderToken;
+            const cached = getCachedPage(pageNumber);
+            if (cached) {
+                paintBuffer(cached, pageNumber);
+                prefetchAdjacent(pageNumber);
+                return;
+            }
+
+            status.textContent = `Loading page ${pageNumber}...`;
+            if (!hasRenderedOnce) {
+                canvas.classList.add('hidden');
+            }
+            currentPage = pageNumber;
+            updateControls();
+
+            try {
+                const entry = await renderPageToBuffer(pageNumber);
+                if (token !== renderToken) {
+                    return;
+                }
+                paintBuffer(entry, pageNumber);
+                prefetchAdjacent(pageNumber);
             } catch (error) {
+                if (token !== renderToken) {
+                    return;
+                }
                 showError(error);
-            } finally {
-                isRendering = false;
-                updateControls();
             }
         };
 
@@ -195,15 +317,78 @@
             renderPage(pageNumber);
         });
 
+        document.addEventListener('keydown', (event) => {
+            const tag = event.target && event.target.tagName ? event.target.tagName.toLowerCase() : '';
+            if (tag === 'input' || tag === 'textarea' || tag === 'select' || !pdfDocument) {
+                return;
+            }
+            if (event.key === 'ArrowRight' && currentPage < lastPage) {
+                renderPage(currentPage + 1);
+            } else if (event.key === 'ArrowLeft' && currentPage > firstPage) {
+                renderPage(currentPage - 1);
+            }
+        });
+
+        window.addEventListener('resize', () => {
+            if (!pdfDocument) {
+                return;
+            }
+            window.clearTimeout(resizeTimer);
+            resizeTimer = window.setTimeout(() => {
+                const newWidth = pagesContainer.clientWidth;
+                if (Math.abs(newWidth - lastContainerWidth) > 40) {
+                    lastContainerWidth = newWidth;
+                    pageCache.clear();
+                    pendingRenders.clear();
+                    renderPage(currentPage);
+                }
+            }, 200);
+        });
+
+        const readResponseWithProgress = async (response) => {
+            const contentLength = Number(response.headers.get('Content-Length') || 0);
+            if (!response.body || typeof response.body.getReader !== 'function' || contentLength <= 0) {
+                return new Uint8Array(await response.arrayBuffer());
+            }
+
+            const reader = response.body.getReader();
+            const chunks = [];
+            let received = 0;
+            let lastPercent = -1;
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) {
+                    break;
+                }
+                chunks.push(value);
+                received += value.length;
+                const percent = Math.min(100, Math.round((received / contentLength) * 100));
+                if (percent !== lastPercent) {
+                    lastPercent = percent;
+                    status.textContent = `Downloading book... ${percent}%`;
+                }
+            }
+
+            const result = new Uint8Array(received);
+            let offset = 0;
+            for (const chunk of chunks) {
+                result.set(chunk, offset);
+                offset += chunk.length;
+            }
+            return result;
+        };
+
         const loadBook = async () => {
             try {
+                lastContainerWidth = pagesContainer.clientWidth;
                 const pdfJsBaseUrl = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/';
-                const pdfjsLib = await import(`${pdfJsBaseUrl}pdf.mjs`);
-                pdfjsLib.GlobalWorkerOptions.workerSrc = `${pdfJsBaseUrl}pdf.worker.mjs`;
-                const response = await fetch(root.dataset.readerUrl, {
+                const pdfJsPromise = import(`${pdfJsBaseUrl}pdf.mjs`);
+                const responsePromise = fetch(root.dataset.readerUrl, {
                     credentials: 'same-origin',
                     headers: { Accept: 'application/pdf' },
                 });
+                const [pdfjsLib, response] = await Promise.all([pdfJsPromise, responsePromise]);
+                pdfjsLib.GlobalWorkerOptions.workerSrc = `${pdfJsBaseUrl}pdf.worker.mjs`;
                 if (response.redirected) {
                     throw new Error('Your sign-in session expired. Sign in again, then reopen the book.');
                 }
@@ -220,14 +405,19 @@
                 if (!contentType.toLowerCase().includes('application/pdf')) {
                     throw new Error('The server did not return a PDF. Refresh the page or ask the Pod mentor to reassign the book.');
                 }
-                const pdfData = new Uint8Array(await response.arrayBuffer());
+                isSectionSliced = response.headers.get('X-Book-Section-Sliced') === '1';
+                const pdfData = await readResponseWithProgress(response);
+                status.textContent = 'Preparing pages...';
                 const loadingTask = pdfjsLib.getDocument({ data: pdfData });
                 pdfDocument = await loadingTask.promise;
-                lastPage = Math.min(requestedLastPage, pdfDocument.numPages);
+                totalBookPages = configuredTotalPages || pdfDocument.numPages;
+                lastPage = isSectionSliced
+                    ? Math.min(requestedLastPage, firstPage + pdfDocument.numPages - 1)
+                    : Math.min(requestedLastPage, pdfDocument.numPages);
                 if (firstPage > lastPage) {
                     throw new Error('The assigned section starts beyond the end of the PDF.');
                 }
-                pageCount.textContent = String(pdfDocument.numPages);
+                pageCount.textContent = String(totalBookPages);
                 pageInput.max = String(lastPage);
                 await renderPage(firstPage);
             } catch (error) {

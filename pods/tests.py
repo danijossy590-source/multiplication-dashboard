@@ -11,7 +11,7 @@ from django.test import TestCase
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 
 from accounts.models import CustomUser, Notification
 from curriculum.models import Course, Lesson, Module
@@ -22,6 +22,7 @@ from .models import (
     PodBook,
     PodBookReviewComment,
     PodBookReview,
+    PodBookSection,
     PodBookSectionProgress,
     PodMeeting,
     PodMember,
@@ -877,6 +878,101 @@ class PodPageTests(TestCase):
         self.assertNotEqual(book.reader_pdf.name, old_reader_name)
         self.assertTrue(book.reader_pdf.storage.exists(book.reader_pdf.name))
 
+    def test_pod_leader_can_delete_their_book_and_its_reading_data(self):
+        media_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(media_directory.cleanup)
+        settings_override = override_settings(MEDIA_ROOT=media_directory.name)
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+        book = PodBook.objects.create(
+            pod=self.pod,
+            title='Book to delete',
+            document=SimpleUploadedFile('book-to-delete.pdf', b'%PDF-original'),
+            assigned_by=self.leader,
+        )
+        book.reader_pdf.save(
+            'reader-copy.pdf',
+            SimpleUploadedFile('reader-copy.pdf', b'%PDF-reader'),
+            save=True,
+        )
+        original_path = Path(book.document.path)
+        reader_path = Path(book.reader_pdf.path)
+        section = PodBookSection.objects.create(
+            book=book,
+            week_number=1,
+            title='Pages 1-1',
+            start_page=1,
+            end_page=1,
+        )
+        PodBookSectionProgress.objects.create(section=section, user=self.member)
+        review = PodBookReview.objects.create(
+            book=book,
+            user=self.member,
+            week_number=1,
+            review='A review to remove with this assignment.',
+        )
+        PodBookReviewComment.objects.create(
+            review=review,
+            author=self.member,
+            body='A comment to remove with the review.',
+        )
+        self.client.force_login(self.leader)
+        detail_response = self.client.get(
+            reverse('pod_detail', args=[self.pod.pk]),
+            secure=True,
+        )
+        delete_url = reverse('pod_book_delete', args=[self.pod.pk, book.pk])
+        confirmation_response = self.client.post(delete_url, secure=True)
+
+        self.assertContains(detail_response, 'Delete my book')
+        self.assertEqual(confirmation_response.status_code, 200)
+        self.assertContains(confirmation_response, 'Book to delete')
+        self.assertTrue(PodBook.objects.filter(pk=book.pk).exists())
+
+        delete_response = self.client.post(
+            delete_url,
+            {'confirm_action': 'yes'},
+            secure=True,
+        )
+
+        self.assertRedirects(
+            delete_response,
+            reverse('pod_detail', args=[self.pod.pk]),
+            fetch_redirect_response=False,
+        )
+        self.assertFalse(PodBook.objects.filter(pk=book.pk).exists())
+        self.assertFalse(PodBookSection.objects.filter(pk=section.pk).exists())
+        self.assertFalse(PodBookSectionProgress.objects.filter(section=section).exists())
+        self.assertFalse(PodBookReview.objects.filter(pk=review.pk).exists())
+        self.assertFalse(PodBookReviewComment.objects.filter(review=review).exists())
+        self.assertFalse(original_path.exists())
+        self.assertFalse(reader_path.exists())
+
+    def test_only_the_uploader_who_leads_the_pod_can_delete_the_book(self):
+        book = PodBook.objects.create(
+            pod=self.pod,
+            title='Another leader uploaded this',
+            document='pods/books/another-leader.pdf',
+            assigned_by=self.leader,
+        )
+        replacement_leader = CustomUser.objects.create_user(
+            username='replacement-pod-leader',
+            password='test-password',
+            role='mentor',
+        )
+        self.pod.leader = replacement_leader
+        self.pod.save(update_fields=['leader'])
+        self.client.force_login(replacement_leader)
+
+        response = self.client.post(
+            reverse('pod_book_delete', args=[self.pod.pk, book.pk]),
+            {'confirm_action': 'yes'},
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(PodBook.objects.filter(pk=book.pk).exists())
+
     def test_reader_endpoint_reports_a_missing_original_file(self):
         media_directory = tempfile.TemporaryDirectory()
         self.addCleanup(media_directory.cleanup)
@@ -906,6 +1002,77 @@ class PodPageTests(TestCase):
 
         self.assertEqual(response.status_code, 404)
         self.assertContains(response, 'missing from storage', status_code=404)
+
+    def test_reader_file_slices_week_supports_etag_304_and_byte_ranges(self):
+        media_directory = tempfile.TemporaryDirectory()
+        cache_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(media_directory.cleanup)
+        self.addCleanup(cache_directory.cleanup)
+        settings_override = override_settings(
+            MEDIA_ROOT=media_directory.name,
+            POD_BOOK_CACHE_DIR=cache_directory.name,
+        )
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+
+        book = PodBook.objects.create(
+            pod=self.pod,
+            title='A Twelve Page Book',
+            document=SimpleUploadedFile(
+                'twelve-page-book.pdf',
+                make_pdf(12),
+                content_type='application/pdf',
+            ),
+            duration_weeks=4,
+            assigned_by=self.leader,
+        )
+        book.reader_pdf.name = book.document.name
+        book.save(update_fields=['reader_pdf'])
+
+        self.client.force_login(self.member)
+        reader_page = self.client.get(
+            reverse('pod_book_read', args=[self.pod.pk, book.pk]),
+            secure=True,
+        )
+        self.assertEqual(reader_page.status_code, 200)
+        self.assertContains(reader_page, 'data-total-pages="12"')
+        self.assertContains(reader_page, '?week=1')
+
+        file_url = f"{reverse('pod_book_read_file', args=[self.pod.pk, book.pk])}?week=1"
+        sliced_response = self.client.get(file_url, secure=True)
+        try:
+            self.assertEqual(sliced_response.status_code, 200)
+            self.assertEqual(sliced_response['Content-Type'], 'application/pdf')
+            self.assertEqual(sliced_response['X-Book-Section-Sliced'], '1')
+            self.assertEqual(sliced_response['Accept-Ranges'], 'bytes')
+            self.assertIn('max-age=86400', sliced_response['Cache-Control'])
+            etag = sliced_response['ETag']
+            self.assertTrue(etag)
+            sliced_bytes = b''.join(sliced_response.streaming_content)
+        finally:
+            sliced_response.close()
+
+        self.assertEqual(len(PdfReader(BytesIO(sliced_bytes)).pages), 3)
+
+        not_modified = self.client.get(
+            file_url,
+            HTTP_IF_NONE_MATCH=etag,
+            secure=True,
+        )
+        self.assertEqual(not_modified.status_code, 304)
+        self.assertEqual(not_modified['ETag'], etag)
+
+        range_response = self.client.get(
+            file_url,
+            HTTP_RANGE='bytes=0-19',
+            secure=True,
+        )
+        self.assertEqual(range_response.status_code, 206)
+        self.assertEqual(
+            range_response['Content-Range'],
+            f'bytes 0-19/{len(sliced_bytes)}',
+        )
+        self.assertEqual(range_response.content, sliced_bytes[:20])
 
     def test_weekly_reviews_are_unique_editable_and_cannot_be_submitted_early(self):
         media_directory = tempfile.TemporaryDirectory()

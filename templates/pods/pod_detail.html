@@ -251,6 +251,14 @@
                     <a href="{% url 'pod_book_file' pod.id book.id %}" class="inline-flex rounded-lg border border-emerald-700 px-4 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-50">
                         Download original
                     </a>
+                    {% if can_delete_book %}
+                    <form method="post" action="{% url 'pod_book_delete' pod.id book.id %}" data-confirm-delete data-confirm-title="Delete {{ book.title }}?" data-confirm-message="This permanently deletes this book, its reading schedule, completion progress, reviews, and comments." data-confirm-label="Delete book permanently">
+                        {% csrf_token %}
+                        <button type="submit" class="inline-flex rounded-lg border border-red-300 px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50">
+                            Delete my book
+                        </button>
+                    </form>
+                    {% endif %}
                 </div>
                 {% else %}
                 <p class="mt-1 text-sm text-gray-600">Your Pod does not have a reading assignment yet.</p>

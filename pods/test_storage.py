@@ -1,3 +1,5 @@
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 from django.core.exceptions import ImproperlyConfigured
@@ -102,6 +104,48 @@ class GoogleDriveStorageTests(SimpleTestCase):
                 'pods/books/book.pdf',
                 ContentFile(b'%PDF-test'),
             )
+
+    def test_drive_reads_are_cached_locally_and_deleted_with_file(self):
+        with tempfile.TemporaryDirectory() as cache_dir:
+            with override_settings(
+                POD_BOOK_CACHE_DIR=cache_dir,
+                GOOGLE_DRIVE_CLIENT_ID='client-id',
+                GOOGLE_DRIVE_CLIENT_SECRET='client-secret',
+                GOOGLE_DRIVE_REFRESH_TOKEN='refresh-token',
+                GOOGLE_DRIVE_FOLDER_ID='folder-id',
+            ):
+                storage = GoogleDriveStorage()
+                service = _FakeDriveService()
+                storage._service = service
+
+                saved_name = 'gdrive:cached-file-id/book.pdf'
+                with patch(
+                    'pods.storage.MediaIoBaseDownload',
+                    side_effect=lambda content, request, chunksize: _FakeDownloader(content),
+                ) as downloader_mock:
+                    with storage.open(saved_name, 'rb') as first_read:
+                        self.assertEqual(first_read.read(), b'%PDF-test')
+                    self.assertEqual(downloader_mock.call_count, 1)
+
+                # Subsequent exists, size, and open calls must hit the local disk cache.
+                storage._service = None
+                with patch.object(
+                    GoogleDriveStorage,
+                    '_get_service',
+                    side_effect=AssertionError('Google Drive API should not be called on cache hit'),
+                ):
+                    self.assertTrue(storage.exists(saved_name))
+                    self.assertEqual(storage.size(saved_name), len(b'%PDF-test'))
+                    with storage.open(saved_name, 'rb') as second_read:
+                        self.assertEqual(second_read.read(), b'%PDF-test')
+
+                cached_files = list(Path(cache_dir).glob('*.bin'))
+                self.assertEqual(len(cached_files), 1)
+
+                storage._service = service
+                storage.delete(saved_name)
+                self.assertEqual(service.files_api.deleted, 'cached-file-id')
+                self.assertFalse(cached_files[0].exists())
 
 
 class _FakeDownloader:

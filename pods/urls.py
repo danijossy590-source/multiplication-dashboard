@@ -20,6 +20,11 @@ urlpatterns = [
         views.pod_book_section_progress_view,
         name='pod_book_section_progress',
     ),
+    path(
+        '<int:pod_id>/books/<int:book_id>/delete/',
+        views.pod_book_delete_view,
+        name='pod_book_delete',
+    ),
     path('<int:pod_id>/books/<int:book_id>/file/', views.pod_book_file_view, name='pod_book_file'),
     path(
         '<int:pod_id>/books/<int:book_id>/reviews/<int:review_id>/comments/',

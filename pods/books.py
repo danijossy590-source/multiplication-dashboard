@@ -1,7 +1,11 @@
+import hashlib
+import os
+import tempfile
 from io import BytesIO
 from pathlib import Path
 
-from pypdf import PdfReader
+from django.conf import settings
+from pypdf import PdfReader, PdfWriter
 from pypdf.errors import EmptyFileError, FileNotDecryptedError, PdfReadError
 
 from curriculum.documents import DocumentConversionError, convert_word_document
@@ -13,6 +17,120 @@ class PodBookDocumentError(Exception):
 
 _MAX_BOOK_PAGES = 2000
 _MAX_READER_PDF_BYTES = 50 * 1024 * 1024
+_SECTION_CACHE_MAX_BYTES = 150 * 1024 * 1024
+
+
+def _section_cache_dir():
+    cache_dir = Path(
+        getattr(
+            settings,
+            'POD_BOOK_CACHE_DIR',
+            Path(tempfile.gettempdir()) / 'pod_book_cache',
+        )
+    ) / 'sections'
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+def _evict_section_cache_if_needed(cache_dir):
+    max_bytes = int(
+        getattr(settings, 'POD_BOOK_SECTION_CACHE_MAX_BYTES', _SECTION_CACHE_MAX_BYTES)
+    )
+    entries = []
+    total_bytes = 0
+    for path in cache_dir.glob('*.pdf'):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        entries.append((stat.st_mtime, stat.st_size, path))
+        total_bytes += stat.st_size
+
+    if total_bytes <= max_bytes:
+        return
+
+    entries.sort(key=lambda item: item[0])
+    for _, file_size, path in entries:
+        if total_bytes <= max_bytes:
+            break
+        try:
+            path.unlink(missing_ok=True)
+            total_bytes -= file_size
+        except OSError:
+            continue
+
+
+def get_cached_section_pdf_path(cache_key, start_page, end_page):
+    """Return the cached section PDF path if it already exists on disk, else None."""
+    digest = hashlib.sha256(f'{cache_key}:{start_page}:{end_page}'.encode('utf-8')).hexdigest()
+    target_path = _section_cache_dir() / f'{digest}.pdf'
+    try:
+        if target_path.is_file() and target_path.stat().st_size > 0:
+            try:
+                os.utime(target_path, None)
+            except OSError:
+                pass
+            return target_path
+    except OSError:
+        return None
+    return None
+
+
+def get_or_create_section_pdf_path(source_file, cache_key, start_page, end_page):
+    """Extract and cache a single week's page range as a standalone PDF file."""
+    existing = get_cached_section_pdf_path(cache_key, start_page, end_page)
+    if existing is not None:
+        return existing
+
+    cache_dir = _section_cache_dir()
+    digest = hashlib.sha256(f'{cache_key}:{start_page}:{end_page}'.encode('utf-8')).hexdigest()
+    target_path = cache_dir / f'{digest}.pdf'
+    tmp_path = None
+    tmp_file = None
+    try:
+        if hasattr(source_file, 'seek'):
+            source_file.seek(0)
+        reader = PdfReader(source_file, strict=False)
+        if reader.is_encrypted and not reader.decrypt(''):
+            return None
+        total = len(reader.pages)
+        first_idx = max(0, start_page - 1)
+        last_idx = min(total, end_page)
+        if first_idx >= last_idx:
+            return None
+
+        writer = PdfWriter()
+        for page_index in range(first_idx, last_idx):
+            writer.add_page(reader.pages[page_index])
+
+        tmp_file = tempfile.NamedTemporaryFile(
+            dir=cache_dir,
+            prefix='sec-',
+            suffix='.tmp',
+            mode='wb',
+            delete=False,
+        )
+        tmp_path = Path(tmp_file.name)
+        writer.write(tmp_file)
+        tmp_file.flush()
+        tmp_file.close()
+        tmp_file = None
+        os.replace(tmp_path, target_path)
+        tmp_path = None
+        _evict_section_cache_if_needed(cache_dir)
+        return target_path
+    except (EmptyFileError, FileNotDecryptedError, PdfReadError, OSError, ValueError, KeyError, IndexError):
+        if tmp_file is not None:
+            try:
+                tmp_file.close()
+            except OSError:
+                pass
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return None
 
 
 def prepare_book_document(uploaded_file, duration_weeks):

@@ -1,4 +1,7 @@
+import hashlib
 import io
+import os
+import tempfile
 from pathlib import Path
 
 from django.conf import settings
@@ -25,6 +28,51 @@ class GoogleDriveStorage(Storage):
     def __init__(self):
         self._local_storage = FileSystemStorage()
         self._service = None
+
+    @staticmethod
+    def _cache_dir():
+        cache_dir = Path(
+            getattr(
+                settings,
+                'POD_BOOK_CACHE_DIR',
+                Path(tempfile.gettempdir()) / 'pod_book_cache',
+            )
+        )
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return cache_dir
+
+    @staticmethod
+    def _cache_max_bytes():
+        return int(getattr(settings, 'POD_BOOK_CACHE_MAX_BYTES', 250 * 1024 * 1024))
+
+    def _cache_path(self, file_id):
+        digest = hashlib.sha256(file_id.encode('utf-8')).hexdigest()
+        return self._cache_dir() / f'{digest}.bin'
+
+    def _evict_cache_if_needed(self):
+        max_bytes = self._cache_max_bytes()
+        entries = []
+        total_bytes = 0
+        for path in self._cache_dir().glob('*.bin'):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            entries.append((stat.st_mtime, stat.st_size, path))
+            total_bytes += stat.st_size
+
+        if total_bytes <= max_bytes:
+            return
+
+        entries.sort(key=lambda item: item[0])
+        for _, file_size, path in entries:
+            if total_bytes <= max_bytes:
+                break
+            try:
+                path.unlink(missing_ok=True)
+                total_bytes -= file_size
+            except OSError:
+                continue
 
     @staticmethod
     def _configuration():
@@ -122,18 +170,58 @@ class GoogleDriveStorage(Storage):
             raise ValueError('Google Drive files can only be opened for reading.')
 
         file_id, display_name = drive_name
+        cache_path = self._cache_path(file_id)
+        try:
+            if cache_path.is_file() and cache_path.stat().st_size > 0:
+                try:
+                    os.utime(cache_path, None)
+                except OSError:
+                    pass
+                return File(open(cache_path, 'rb'), name=display_name)
+        except OSError:
+            pass
+
         request = self._get_service().files().get_media(fileId=file_id)
-        content = io.BytesIO()
-        downloader = MediaIoBaseDownload(
-            content,
-            request,
-            chunksize=_UPLOAD_CHUNK_SIZE,
-        )
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-        content.seek(0)
-        return File(content, name=display_name)
+        cache_dir = self._cache_dir()
+        tmp_path = None
+        tmp_file = None
+        try:
+            tmp_file = tempfile.NamedTemporaryFile(
+                dir=cache_dir,
+                prefix='dl-',
+                suffix='.tmp',
+                mode='wb+',
+                delete=False,
+            )
+            tmp_path = Path(tmp_file.name)
+            downloader = MediaIoBaseDownload(
+                tmp_file,
+                request,
+                chunksize=_UPLOAD_CHUNK_SIZE,
+            )
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+            tmp_file.flush()
+            tmp_file.close()
+            tmp_file = None
+            os.replace(tmp_path, cache_path)
+            tmp_path = None
+        except Exception:
+            if tmp_file is not None:
+                try:
+                    tmp_file.close()
+                except OSError:
+                    pass
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
+        self._evict_cache_if_needed()
+        return File(open(cache_path, 'rb'), name=display_name)
 
     def exists(self, name):
         drive_name = self._parse_drive_name(name)
@@ -141,6 +229,17 @@ class GoogleDriveStorage(Storage):
             return self._local_storage.exists(name)
 
         file_id, _ = drive_name
+        cache_path = self._cache_path(file_id)
+        try:
+            if cache_path.is_file() and cache_path.stat().st_size > 0:
+                try:
+                    os.utime(cache_path, None)
+                except OSError:
+                    pass
+                return True
+        except OSError:
+            pass
+
         try:
             self._get_service().files().get(
                 fileId=file_id,
@@ -163,6 +262,11 @@ class GoogleDriveStorage(Storage):
         except HttpError as error:
             if error.resp.status != 404:
                 raise
+        finally:
+            try:
+                self._cache_path(file_id).unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def size(self, name):
         drive_name = self._parse_drive_name(name)
@@ -170,6 +274,15 @@ class GoogleDriveStorage(Storage):
             return self._local_storage.size(name)
 
         file_id, _ = drive_name
+        cache_path = self._cache_path(file_id)
+        try:
+            if cache_path.is_file():
+                cached_size = cache_path.stat().st_size
+                if cached_size > 0:
+                    return cached_size
+        except OSError:
+            pass
+
         try:
             metadata = self._get_service().files().get(
                 fileId=file_id,
